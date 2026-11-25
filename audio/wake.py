@@ -180,6 +180,7 @@ class WakeController:
     MAX_BUFFER_S = 15.0      # cap while Gemini is still connecting
     WINDOW_S = 3.0           # transcribe at most this much of each utterance (the name comes first)
     END_SILENCE_S = 0.5      # an utterance ends after this much non-speech
+    MIN_SPEECH_S = 0.45      # shorter bursts (a cough, a word from the TV) aren't transcribed
 
     def __init__(self, on_event, awake_s: float = 30.0, model=None):
         self.on_event = on_event
@@ -195,7 +196,8 @@ class WakeController:
         self._continued = False                  # the utterance went on past the window
         if model is None:
             from faster_whisper import WhisperModel
-            model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8", cpu_threads=2)
+            # One thread: each call is a fixed 30 s window, so threads only make it burstier.
+            model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8", cpu_threads=1)
         self._model = model
         self._worker = threading.Thread(target=self._run, name="wake-asr", daemon=True)
         self._worker.start()
@@ -272,6 +274,8 @@ class WakeController:
         in_utt, windowed, silence = False, False, 0
         window = int(self.WINDOW_S * 1000 / FRAME_MS)
         end = int(self.END_SILENCE_S * 1000 / FRAME_MS)
+        min_speech = int(self.MIN_SPEECH_S * 1000 / FRAME_MS)
+        voiced = 0
         while not self._stop.is_set():
             try:
                 frame, speech = self._q.get(timeout=0.5)
@@ -284,10 +288,11 @@ class WakeController:
             if not in_utt:
                 pre.append(frame)
                 if speech:
-                    in_utt, windowed, silence = True, False, 0
+                    in_utt, windowed, silence, voiced = True, False, 0, 1
                     buf = list(pre)
                 continue
             silence = 0 if speech else silence + 1
+            voiced += 1 if speech else 0
             if not windowed:
                 buf.append(frame)
                 if len(buf) >= window:
@@ -295,7 +300,7 @@ class WakeController:
                     self._transcribe(buf, continued=True)
                     buf = []
             if silence >= end:
-                if not windowed and buf:
+                if not windowed and buf and voiced >= min_speech:
                     self._transcribe(buf, continued=False)
                 in_utt, windowed, buf = False, False, []
                 pre.clear()
