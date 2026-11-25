@@ -154,9 +154,7 @@ def open_chat(digits: str, text: str | None = None, expect_name: str = "", timeo
             # we know it's the right chat, replace the box's contents directly.
             if right_chat and not fixed:
                 fixed.append(True)
-                c = composer(w)
-                if c is not None:
-                    ax.set_attr(c, "AXValue", text)
+                enter_text(a, w, text)
             return None
         if right_chat or h != before:
             return ("ok", w, h)
@@ -201,6 +199,58 @@ def list_matches(name: str, titled: list) -> list:
     return []
 
 
+def _chat_rows(w, chats_only: bool = False) -> list:
+    """(title, button) for the chat rows in the list. In search results, message
+    hits are buttons too ("Name, message text, date"); chats_only skips them."""
+    out = []
+    for b in ax.find_all(w, roles={"AXButton"}, limit=800):
+        lab = _norm(ax.label(b))
+        title = re.sub(r",\s*\d+ unread messages?.*$", "", lab).strip()
+        if title and not (chats_only and "," in title):
+            out.append((title, b))
+    return out
+
+
+def _search_chats(a, name: str) -> list:
+    """Type the name's first word into WhatsApp's search and match chat rows.
+    Leaves the search open (the caller clears it after opening a chat)."""
+    from . import keys
+    first = (_norm(name).split() or [""])[0].strip(" .,!?")
+    if len(first) < 2 or not apps.focus(a):
+        return []
+    pid = int(a.processIdentifier())
+    keys.press("cmd+f", pid)
+    time.sleep(0.4)
+    f = ax.attr(ax.app_element(a), "AXFocusedUIElement")
+    if f is None or ax.label(f) != "Search":
+        return []                         # search box didn't take focus: type nothing
+    keys.press("cmd+a", pid)
+    keys.paste(first, pid)
+    rows: list = []
+
+    def _found():
+        w = window(a)
+        rows[:] = list_matches(name, _chat_rows(w, chats_only=True)) if w is not None else []
+        return bool(rows)
+    ax.wait_for(_found, timeout=2.5, interval=0.3)
+    if not rows:
+        _clear_search(a)
+    return rows
+
+
+def _clear_search(a) -> None:
+    from . import keys
+    pid = int(a.processIdentifier())
+    keys.press("cmd+f", pid)
+    time.sleep(0.25)
+    f = ax.attr(ax.app_element(a), "AXFocusedUIElement")
+    if f is not None and ax.label(f) == "Search":
+        keys.press("cmd+a", pid)
+        keys.press("delete", pid)
+        time.sleep(0.15)
+    keys.press("escape", pid)
+
+
 def open_chat_from_list(name: str, timeout: float = 6.0) -> Chat:
     """Fallback without a phone number: open a chat whose title is exactly `name`
     in the visible chat list. Refuses when several chats match."""
@@ -209,15 +259,15 @@ def open_chat_from_list(name: str, timeout: float = 6.0) -> Chat:
     w = window(a)
     if w is None:
         raise WhatsAppError("WhatsApp has no open window.")
-    titled = []
-    for b in ax.find_all(w, roles={"AXButton"}, limit=600):
-        lab = _norm(ax.label(b))
-        title = re.sub(r",\s*\d+ unread messages?.*$", "", lab).strip()
-        if title:
-            titled.append((title, b))
-    rows = list_matches(name, titled)
+    rows = list_matches(name, _chat_rows(w))
+    searched = False
     if not rows:
-        raise WhatsAppError(f"I couldn't find '{name}' in WhatsApp's chat list.")
+        # Not among the visible chats: use WhatsApp's own search (Cmd+F).
+        rows = _search_chats(a, name)
+        searched = True
+        w = window(a) or w
+    if not rows:
+        raise WhatsAppError(f"I couldn't find a WhatsApp chat called '{name}'.")
     if len(rows) > 1:
         names = ", ".join(t for t, _ in rows[:4])
         raise WhatsAppError(f"Several WhatsApp chats could be '{name}': {names}. Which one?")
@@ -225,17 +275,49 @@ def open_chat_from_list(name: str, timeout: float = 6.0) -> Chat:
     ax.perform(row)
     r = ax.wait_for(lambda: (lambda w2: (w2, header(w2)) if w2 is not None and
                              header_matches(header(w2), title) else None)(window(a)), timeout=timeout)
+    if searched:
+        _clear_search(a)
     if not r:
         raise WhatsAppError(f"Couldn't open the chat with {name}.")
     return Chat(a, r[0], r[1])
 
 
-def set_draft(chat: Chat, text: str) -> bool:
-    c = composer(chat.win)
+def enter_text(a, win, text: str) -> bool:
+    """Replace the compose box's contents the way a person would: focus it,
+    select all, paste (or delete). Setting AXValue directly only changes what
+    the box shows; WhatsApp's own editor doesn't see it, so Send then does
+    nothing. Keystrokes go to WhatsApp's process only."""
+    from . import keys
+    c = composer(win)
     if c is None:
         return False
-    ax.set_attr(c, "AXValue", text)
-    return bool(ax.wait_for(lambda: composer_text(chat.win) == _norm(text), timeout=3))
+    apps.focus(a)
+    ax.set_attr(c, "AXFocused", True)
+    if not ax.wait_for(lambda: _composer_focused(a), timeout=2):
+        return False                     # keystrokes would land somewhere else
+    pid = int(a.processIdentifier())
+    keys.press("cmd+a", pid)
+    time.sleep(0.08)
+    if text:
+        keys.paste(text, pid)
+    else:
+        keys.press("delete", pid)
+    return bool(ax.wait_for(lambda: composer_text(win) == _norm(text), timeout=3))
+
+
+def _composer_focused(a) -> bool:
+    """Is WhatsApp's keyboard focus in the compose box? (Asked of WhatsApp itself:
+    the system-wide focus query comes back empty for it.)"""
+    return _is_composer(ax.attr(ax.app_element(a), "AXFocusedUIElement"))
+
+
+def _is_composer(el) -> bool:
+    return el is not None and ax.role(el) in ("AXTextArea", "AXTextField") and \
+        re.match(r"^Compose message$", ax.label(el) or "") is not None
+
+
+def set_draft(chat: Chat, text: str) -> bool:
+    return enter_text(chat.app, chat.win, text)
 
 
 def clear_draft(chat: Chat) -> bool:
@@ -264,6 +346,15 @@ def send_current(chat: Chat, text: str, timeout: float = 10.0) -> str:
     btn = send_button(w)
     if btn is None or not ax.perform(btn):
         raise WhatsAppError("Couldn't press WhatsApp's Send button; nothing was sent.")
+    if not ax.wait_for(lambda: composer_text(w) == "", timeout=3, interval=0.2):
+        # The button didn't take: press Return in the compose box instead.
+        from . import keys
+        apps.focus(chat.app)
+        c = composer(w)
+        if c is not None and header(w) == chat.header and composer_text(w) == _norm(text):
+            ax.set_attr(c, "AXFocused", True)
+            if ax.wait_for(lambda: _composer_focused(chat.app), timeout=2):
+                keys.press("return", int(chat.app.processIdentifier()))
     ok = ax.wait_for(lambda: composer_text(w) == "" and _message_visible(w, text), timeout=timeout, interval=0.3)
     if ok:
         return "sent"

@@ -448,6 +448,7 @@ class ComputerAgent:
             contents.append(types.Content(role="user", parts=parts))
 
         t0 = time.monotonic()
+        nudged = False
         for step in range(MAX_STEPS):
             if time.monotonic() - t0 > MAX_SECONDS:
                 return _report(False, "I ran out of time before the task was done (the model was slow or busy).",
@@ -468,6 +469,15 @@ class ComputerAgent:
             calls = [p.function_call for p in cand.content.parts if p.function_call]
             if not calls:
                 txt = " ".join(p.text for p in cand.content.parts if p.text).strip()
+                if not nudged:
+                    # A chatty reply ("Is there a specific way you'd like…?") instead of a
+                    # step: push once to keep working, or to ask properly / finish.
+                    nudged = True
+                    contents.append(types.Content(role="user", parts=[types.Part(text=(
+                        "Keep going with the tools: try another way (search box, scrolling, a different "
+                        "element, typing into the page). Only if you truly can't continue, call ask_user with "
+                        "one short question; when the task is done, call finish."))]))
+                    continue
                 return _report(False, txt or "I stopped without finishing.", self.st.done)
             out_parts = []
             image = None
