@@ -33,3 +33,8 @@ webrtcvad-wheels==2.0.14.post1
 soxr==1.1.0
 # voice identity (local speaker embedding; model downloaded on first use)
 sherpa-onnx==2.0.0
+# macOS control (actions/mac): Accessibility, Quartz events, Contacts
+pyobjc-framework-Cocoa==12.2.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==12.2.1; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices==12.2.1; sys_platform == "darwin"
+pyobjc-framework-Contacts==12.2.1; sys_platform == "darwin"

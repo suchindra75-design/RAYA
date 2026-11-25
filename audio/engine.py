@@ -142,6 +142,7 @@ class AudioEngine:
         self._mic_test: dict | None = None
         self.on_utterance = None                             # fn(np.ndarray int16) — finished user speech
         self.gate = None                                     # VoiceGate: when set, it decides what is sent
+        self.wake = None                                     # WakeController: when set, nothing is sent while asleep
         self._utt: list[np.ndarray] = []
         self._utt_prev_speech = False
         self._spec_buf: list[np.ndarray] = []
@@ -593,7 +594,28 @@ class AudioEngine:
             self._speech_end_t = None
         self._was_playing = playing
 
+        # Wake words (audio/wake.py): while Raya sleeps the mic only feeds the
+        # on-device recognizer; nothing goes on to Gemini. On waking, what was
+        # said with the name is replayed first, then live audio follows.
+        wake = self.wake
+        if wake is not None:
+            try:
+                wake.feed(out, speech, listen=not (playing or recently))
+            except Exception as e:
+                print(f"[Audio] wake detector failed: {e}")
+            if not wake.open:
+                self._levels = {**self._levels, "mic_db": mic_db, "speech": speech, "sending": False}
+                self._send_buf.clear()
+                return
+            if sending:
+                for f, sp in wake.take_held():
+                    self._route_frame(f, sp, True)
+
         self._levels = {**self._levels, "mic_db": mic_db, "speech": speech, "sending": sending}
+        self._route_frame(out, speech, sending)
+
+    def _route_frame(self, out: np.ndarray, speech: bool, sending: bool) -> None:
+        """Hand one processed frame to the voice gate, or straight to Gemini."""
         gate = self.gate
         if gate is not None:
             # Personal voice gate: it holds, checks and forwards speech itself

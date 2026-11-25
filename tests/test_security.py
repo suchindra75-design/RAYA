@@ -29,7 +29,9 @@ class ApprovalTests(unittest.TestCase):
     def test_risky_tools_need_approval(self):
         from main import _approval_needed
         risky = [
-            ("send_message", {"receiver": "A", "message_text": "hi", "platform": "WhatsApp"}),
+            # WhatsApp / iMessage on macOS go through mac_action, which shows its own card
+            # (tests/test_mac_control.py); other platforms use the generic approval.
+            ("send_message", {"receiver": "A", "message_text": "hi", "platform": "Telegram"}),
             ("dev_agent", {"description": "x"}),
             ("file_controller", {"action": "delete", "path": "~/a"}),
             ("file_controller", {"action": "write", "path": "~/a", "content": "x"}),

@@ -92,6 +92,9 @@ def save_assistant_config(assistant_name: str, user_name: str) -> None:
 # override them without a code change.
 DEFAULT_TEXT_MODEL      = "gemini-3-flash-preview"
 DEFAULT_TEXT_MODEL_LITE = "gemini-3.5-flash-lite"
+# Drives the on-screen computer agent (screenshots + tool calls each step).
+# Newer flash models are tried after it when it's busy (computer_agent._models).
+DEFAULT_AGENT_MODEL     = "gemini-3-flash-preview"
 
 
 def get_text_model(lite: bool = False) -> str:
@@ -106,6 +109,12 @@ def get_text_model(lite: bool = False) -> str:
                     else ("text_model", DEFAULT_TEXT_MODEL))
     value = cfg.get(key)
     return value.strip() if isinstance(value, str) and value.strip() else default
+
+
+def get_agent_model() -> str:
+    """Model ID for the computer agent; `agent_model` in config overrides it."""
+    value = load_api_keys().get("agent_model")
+    return value.strip() if isinstance(value, str) and value.strip() else DEFAULT_AGENT_MODEL
 
 
 # Gemini Live prebuilt voices: (id, voice, description). The voice is fixed

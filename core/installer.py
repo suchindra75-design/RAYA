@@ -43,6 +43,14 @@ _WINDOWS: list[tuple[str, str]] = [
     ("pywinauto",  "pywinauto"),
 ]
 
+# macOS-only: Accessibility, Quartz events and Contacts for actions/mac
+_MACOS: list[tuple[str, str]] = [
+    ("AppKit",              "pyobjc-framework-Cocoa==12.2.1"),
+    ("Quartz",              "pyobjc-framework-Quartz==12.2.1"),
+    ("ApplicationServices", "pyobjc-framework-ApplicationServices==12.2.1"),
+    ("Contacts",            "pyobjc-framework-Contacts==12.2.1"),
+]
+
 # STT engine packages
 _STT: dict[str, list[tuple[str, str]]] = {
     "whisper": [("faster_whisper", "faster-whisper")],
@@ -99,6 +107,8 @@ def install_for_config(config: dict, log: Callable | None = None) -> None:
     needed += _TTS.get(tts, [])
     if platform.system() == "Windows":
         needed += _WINDOWS
+    elif platform.system() == "Darwin":
+        needed += _MACOS
 
     # Deduplicate (preserve order, key = pip name)
     seen: set[str] = set()

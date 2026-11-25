@@ -33,13 +33,14 @@ STATE_TEXT = {
     "speaking":   ("Speaking", ""),
     "muted":      ("Muted", "Microphone muted. Press F4 or the mic button to unmute."),
     "connecting": ("Connecting", "Connecting to Gemini…"),
+    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”. Nothing leaves this Mac until then."),
     "error":      ("Something's wrong", ""),
 }
 
 
 def _state_colour(state: str) -> str:
     return {"ready": C.TEXT_DIM, "listening": C.PRI, "processing": C.ACC2, "speaking": C.TEXT,
-            "muted": C.TEXT_DIM, "connecting": C.TEXT_MED, "error": C.RED}.get(state, C.TEXT_MED)
+            "muted": C.TEXT_DIM, "connecting": C.TEXT_MED, "asleep": C.TEXT_DIM, "error": C.RED}.get(state, C.TEXT_MED)
 
 
 class Ribbon(QWidget):
@@ -208,6 +209,78 @@ class MicButton(QAbstractButton):
             p.drawLine(QPointF(cx - 11, cy + 11), QPointF(cx + 11, cy - 11))
 
 
+class Constellation:
+    """A quiet, Vanta-style backdrop: slowly drifting points joined by faint lines
+    when they're close, under a soft glow. Its look follows the wake state and
+    eases between states (no hard cuts):
+
+        asleep      dim graphite, barely moving
+        awake       silver-blue, livelier
+        listen_all  warm amber
+    """
+
+    LOOKS = {   # tint, glow strength, speed, line alpha
+        "asleep": ("#5F656E", 0.18, 0.25, 0.10),
+        "awake": ("#A9C2E0", 0.55, 1.00, 0.30),
+        "listen_all": (C.ACC2, 0.60, 0.80, 0.30),
+        "off": ("#7E838B", 0.30, 0.55, 0.18),          # wake words not in use
+    }
+    N = 34
+
+    def __init__(self, seed: int = 7):
+        import random
+        rnd = random.Random(seed)
+        self.pts = [[rnd.random(), rnd.random(), rnd.uniform(-1, 1), rnd.uniform(-1, 1)] for _ in range(self.N)]
+        self.state = "off"
+        self._cur = list(self._look("off"))
+        self._t = time.monotonic()
+
+    def _look(self, state):
+        tint, glow, speed, alpha = self.LOOKS.get(state, self.LOOKS["off"])
+        c = qcol(tint)
+        return (c.redF(), c.greenF(), c.blueF(), glow, speed, alpha)
+
+    def step(self) -> None:
+        now = time.monotonic()
+        dt = min(0.1, now - self._t)
+        self._t = now
+        target = self._look(self.state)
+        k = 1 - math.exp(-dt / 0.45)              # ease toward the new look (~0.8 s)
+        self._cur = [a + (b - a) * k for a, b in zip(self._cur, target)]
+        speed = self._cur[4] * 0.012
+        for p in self.pts:
+            p[0] = (p[0] + p[2] * speed * dt) % 1.0
+            p[1] = (p[1] + p[3] * speed * dt) % 1.0
+
+    def paint(self, painter: QPainter, w: int, h: int) -> None:
+        r, g, b, glow, _speed, alpha = self._cur
+        tint = QColor.fromRgbF(r, g, b)
+        # soft glow behind the ribbon
+        rg = QRadialGradient(QPointF(w * 0.5, h * 0.45), max(w, h) * 0.45)
+        c0 = QColor(tint); c0.setAlphaF(0.16 * glow)
+        c1 = QColor(tint); c1.setAlphaF(0.0)
+        rg.setColorAt(0.0, c0); rg.setColorAt(1.0, c1)
+        painter.fillRect(0, 0, w, h, rg)
+        # points and the lines between near neighbours
+        xy = [(p[0] * w, p[1] * h) for p in self.pts]
+        reach = 0.22 * min(w, h) + 40
+        pen = QPen(tint); pen.setWidthF(0.8)
+        for i in range(len(xy)):
+            x1, y1 = xy[i]
+            for j in range(i + 1, len(xy)):
+                x2, y2 = xy[j]
+                d = math.hypot(x2 - x1, y2 - y1)
+                if d < reach:
+                    c = QColor(tint); c.setAlphaF(alpha * (1 - d / reach) * 0.6)
+                    pen.setColor(c); painter.setPen(pen)
+                    painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
+        painter.setPen(Qt.PenStyle.NoPen)
+        dot = QColor(tint); dot.setAlphaF(min(1.0, alpha * 1.6))
+        painter.setBrush(dot)
+        for x, y in xy:
+            painter.drawEllipse(QPointF(x, y), 1.4, 1.4)
+
+
 class VoiceStage(QWidget):
     """Title + ribbon + caption + control dock. Public API mirrors app state."""
     mute_toggled = pyqtSignal(bool)
@@ -272,6 +345,15 @@ class VoiceStage(QWidget):
         self._tick.start(200)
         self._refresh()
 
+        # Animated backdrop: the static gradient stays cached; the constellation
+        # is drawn over it into one frame per tick (20 fps awake, 8 fps asleep,
+        # still under reduce-motion) that the ribbon also copies its background from.
+        self.backdrop = Constellation()
+        self._frame: QPixmap | None = None
+        self._anim = QTimer(self)
+        self._anim.timeout.connect(self._animate)
+        self._anim.start(50)
+
     # ── public API (called on the GUI thread) ─────────────────────────────
 
     def attach_audio(self, engine) -> None:
@@ -332,6 +414,12 @@ class VoiceStage(QWidget):
         self._name = name
         self._refresh()
 
+    def set_wake_state(self, state: str) -> None:
+        """asleep | awake | listen_all — changes the backdrop's look (eased)."""
+        self.backdrop.state = state
+        self._anim.setInterval(125 if state == "asleep" else 50)
+        self._refresh()
+
     @property
     def visual_state(self) -> str:
         return self.ribbon.state
@@ -351,11 +439,28 @@ class VoiceStage(QWidget):
         return self._bg
 
     def _bg_region(self, rect):
-        return self._background().copy(rect)
+        frame = self._frame if (self._frame is not None and self._frame.size() == self.size()) else self._background()
+        return frame.copy(rect)
+
+    def _animate(self) -> None:
+        if not self.isVisible() or self.width() < 10:
+            return
+        if reduce_motion() and self._frame is not None and self._frame.size() == self.size():
+            return
+        if not reduce_motion():
+            self.backdrop.step()
+        pm = QPixmap(self._background())
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        self.backdrop.paint(p, pm.width(), pm.height())
+        p.end()
+        self._frame = pm
+        self.update()
 
     def paintEvent(self, _):
         p = QPainter(self)
-        p.drawPixmap(0, 0, self._background())
+        frame = self._frame if (self._frame is not None and self._frame.size() == self.size()) else self._background()
+        p.drawPixmap(0, 0, frame)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -379,7 +484,8 @@ class VoiceStage(QWidget):
         if b in ("THINKING", "PROCESSING"):
             return "processing"
         if b in ("SLEEPING", "INITIALISING"):
-            return "connecting"
+            asleep = getattr(getattr(self, "backdrop", None), "state", "") == "asleep"
+            return "asleep" if (b == "SLEEPING" and asleep) else "connecting"
         heard = time.monotonic() - self.ribbon.speech_seen_at < 1.2
         return "listening" if heard else "ready"
 

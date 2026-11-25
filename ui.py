@@ -938,7 +938,7 @@ class ConfirmPanel(QWidget):
     answered = pyqtSignal(bool)
     _W, _H = 460, 320
 
-    _ICONS = (("send", "✉"), ("message", "✉"), ("delete", "⌫"), ("shut", "⏻"), ("restart", "⏻"),
+    _ICONS = (("call", "☎"), ("send", "✉"), ("message", "✉"), ("mail", "✉"), ("delete", "⌫"), ("shut", "⏻"), ("restart", "⏻"),
               ("run", "▶"), ("build", "▶"), ("code", "{ }"), ("file", "▤"), ("change", "✎"),
               ("write", "✎"), ("desktop", "▦"), ("schedule", "◷"), ("extract", "▤"))
 
@@ -986,6 +986,17 @@ class ConfirmPanel(QWidget):
         scroll.setWidget(self._detail)
         bl.addWidget(scroll)
         lay.addWidget(box, 1)
+        self._detail_box = box
+
+        # Card mode: labelled fields the person can change before approving.
+        self._fields_box = QFrame(); self._fields_box.setObjectName("ApprFields")
+        self._fields_box.setStyleSheet(f"#ApprFields {{ background: transparent; border: none; }}")
+        self._fields_lay = QVBoxLayout(self._fields_box)
+        self._fields_lay.setContentsMargins(0, 0, 0, 0); self._fields_lay.setSpacing(6)
+        lay.addWidget(self._fields_box, 1)
+        self._fields_box.hide()
+        self._editors: dict = {}
+        self._card_req = None
 
         row = QHBoxLayout(); row.setSpacing(10)
         self._deny_btn = button("Deny", "danger", 38)
@@ -1003,7 +1014,8 @@ class ConfirmPanel(QWidget):
         foot = QHBoxLayout()
         self._timer_lbl = label("", 10.5, C.TEXT_DIM)
         foot.addWidget(self._timer_lbl); foot.addStretch()
-        foot.addWidget(label("Esc denies · Enter does nothing", 10.5, C.TEXT_DIM))
+        self._hint_lbl = label("Esc denies · Enter does nothing", 10.5, C.TEXT_DIM)
+        foot.addWidget(self._hint_lbl)
         lay.addLayout(foot)
 
         self._tick = QTimer(self)
@@ -1025,6 +1037,10 @@ class ConfirmPanel(QWidget):
         return "<br>".join(rows)
 
     def show_request(self, title: str, detail: str, timeout: int) -> None:
+        self._card_req = None
+        self._fields_box.hide(); self._detail_box.show()
+        self._allow_btn.setText("Allow")
+        self._hint_lbl.setText("Esc denies · Enter does nothing")
         self._open = True
         self._title.setText(title)
         low = title.lower()
@@ -1035,6 +1051,68 @@ class ConfirmPanel(QWidget):
         self._tick.start()
         fade_in(self)
         self._deny_btn.setFocus()
+
+    # ── card mode (actions/approval.py) ──────────────────────────────────────
+
+    def show_card(self, req) -> None:
+        """Show an approval card whose fields can be edited before approving."""
+        card = req.card
+        self._card_req = req
+        while self._fields_lay.count():
+            it = self._fields_lay.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self._editors = {}
+        for f in card.fields:
+            self._fields_lay.addWidget(label(f.label.upper(), 9, C.TEXT_DIM, QFont.Weight.DemiBold, spacing=1.2))
+            css = (f"background: {C.INPUT}; color: {C.TEXT}; border: 1px solid {C.BORDER};"
+                   f" border-radius: 8px; padding: 6px 8px;")
+            if not f.editable:
+                w = label(f.value, 12.5, C.TEXT, wrap=True)
+                w.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            elif f.multiline:
+                w = QTextEdit(); w.setAcceptRichText(False); w.setPlainText(f.value)
+                w.setFont(UIFont(12.5)); w.setStyleSheet(css); w.setMinimumHeight(70)
+                self._editors[f.key] = w
+            else:
+                w = QLineEdit(f.value); w.setFont(UIFont(12.5)); w.setStyleSheet(css)
+                self._editors[f.key] = w
+            self._fields_lay.addWidget(w, 1 if f.multiline else 0)
+        if card.note:
+            self._fields_lay.addWidget(label(card.note, 10.5, C.TEXT_DIM, wrap=True))
+        self._detail_box.hide(); self._fields_box.show()
+        self._allow_btn.setText(card.verb or "Allow")
+        self._hint_lbl.setText("Say “yes”, “cancel” or what to change · Esc denies")
+        self._open = True
+        self._title.setText(card.title)
+        low = card.title.lower()
+        self._icon.setText(next((g for k, g in self._ICONS if k in low), "!"))
+        self._remaining = req.timeout
+        self._update_timer_label()
+        self._tick.start()
+        fade_in(self)
+        self._deny_btn.setFocus()
+
+    def refresh_card(self, card) -> None:
+        """Fields changed by voice: show the new values."""
+        if self._card_req is None or self._card_req.card is not card:
+            return
+        for f in card.fields:
+            w = self._editors.get(f.key)
+            if isinstance(w, QTextEdit):
+                if w.toPlainText() != f.value:
+                    w.setPlainText(f.value)
+            elif isinstance(w, QLineEdit):
+                if w.text() != f.value:
+                    w.setText(f.value)
+        self._remaining = max(self._remaining, 30)     # a change restarts the clock
+        self._update_timer_label()
+
+    def card_values(self) -> dict:
+        out = {}
+        for k, w in self._editors.items():
+            out[k] = w.toPlainText() if isinstance(w, QTextEdit) else w.text()
+        return out
 
     def _update_timer_label(self) -> None:
         self._timer_lbl.setText(f"Denied automatically in {self._remaining} s")
@@ -1301,6 +1379,9 @@ class MainWindow(QMainWindow):
     _cam_frame_sig  = pyqtSignal(bytes)      # live camera frame → HUD area
     _clipboard_sig  = pyqtSignal(str)        # clipboard text changed (thread-safe)
     _confirm_sig    = pyqtSignal(object)     # _ConfirmRequest from a worker thread
+    _wake_sig       = pyqtSignal(str)        # wake-word state: asleep | awake | listen_all
+    _card_done_sig  = pyqtSignal(object)     # approval.PendingCard answered by voice/text
+    _card_edit_sig  = pyqtSignal(object)     # approval.Card fields changed by voice/text
     _phone_sig      = pyqtSignal()           # phone paired (from the dashboard thread)
     _msg_sig        = pyqtSignal(str, str, str)       # role, text, source
     _tool_sig       = pyqtSignal(str, str, str, str)  # call id, tool, status, detail
@@ -1340,6 +1421,7 @@ class MainWindow(QMainWindow):
         self.on_remote_clicked = None   # callable: () -> (url, key) | None
         self.audio = None               # AudioEngine (set by RayaUI.attach_audio)
         self.on_interrupt      = None   # callable: () -> None — stop Raya mid-speech
+        self.on_wake_toggle    = None   # callable: () -> None — wake Raya / put it to sleep
         self._muted            = False
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
@@ -1462,6 +1544,9 @@ class MainWindow(QMainWindow):
         self._confirm_queue: list[_ConfirmRequest] = []
         self._confirm_active: _ConfirmRequest | None = None
         self._confirm_sig.connect(self._enqueue_confirm)
+        self._card_done_sig.connect(self._on_card_done)
+        self._wake_sig.connect(self.set_wake_state)
+        self._card_edit_sig.connect(self._confirm_panel.refresh_card)
         self._phone_sig.connect(self.notify_phone_connected)
 
         self._overlay: SetupOverlay | None = None
@@ -2181,7 +2266,10 @@ class MainWindow(QMainWindow):
             if not self.isActiveWindow():
                 QApplication.alert(self)              # bounce the Dock icon; no extra permission
             self._show_scrim()
-            self._confirm_panel.show_request(req.title, req.detail, req.timeout)
+            if hasattr(req, "card"):
+                self._confirm_panel.show_card(req)
+            else:
+                self._confirm_panel.show_request(req.title, req.detail, req.timeout)
             self._position_confirm_panel()
             self.raise_(); self.activateWindow()
             return
@@ -2189,10 +2277,18 @@ class MainWindow(QMainWindow):
         self.chip_approval.hide()
         self._update_scrim()
 
+    def _on_card_done(self, req):
+        """A card was answered outside the panel (voice or typed reply): close it."""
+        if self._confirm_active is req:
+            self._confirm_panel._finish(bool(req.decision and req.decision.approved))
+
     def _on_confirm_answered(self, approved: bool):
         req = self._confirm_active
         self._confirm_active = None
-        if req is not None:
+        if req is not None and hasattr(req, "card"):
+            # Typed edits on the card count; an already-answered card (voice) is left alone.
+            req.answer(approved, "click", self._confirm_panel.card_values() if approved else None)
+        elif req is not None:
             req.answer(approved)
             self._route_log(
                 f"SYS: {'Allowed' if approved else 'Denied'} — {req.title}"
@@ -2204,7 +2300,8 @@ class MainWindow(QMainWindow):
     def _position_confirm_panel(self):
         cw = self.centralWidget()
         pw = min(ConfirmPanel._W, cw.width() - 24)
-        ph = min(ConfirmPanel._H, cw.height() - 24)
+        want = ConfirmPanel._H if self._confirm_panel._card_req is None else 440
+        ph = min(want, cw.height() - 24)
         self._confirm_panel.setGeometry((cw.width() - pw) // 2, (cw.height() - ph) // 2, pw, ph)
         self._confirm_panel.raise_()
 
@@ -2238,7 +2335,11 @@ class MainWindow(QMainWindow):
         self.chip_approval = Chip("Approval needed", "warn")
         self.chip_approval.clicked.connect(self._focus_approval)
         self.chip_approval.hide()
-        for c in (self.chip_conn, self.chip_mic, self.chip_voice, self.chip_phone, self.chip_approval):
+        # Wake-word state: asleep (nothing leaves the Mac) / awake / listening to everything.
+        self.chip_wake = Chip("Always listening", "neutral")
+        self.chip_wake.setToolTip("Wake words are off")
+        self.chip_wake.clicked.connect(lambda: self.on_wake_toggle and self.on_wake_toggle())
+        for c in (self.chip_wake, self.chip_conn, self.chip_mic, self.chip_voice, self.chip_phone, self.chip_approval):
             lay.addWidget(c)
         lay.addStretch()
         self._convo_btn = button("Conversation", "ghost", 28)
@@ -2332,10 +2433,34 @@ class MainWindow(QMainWindow):
         elif state == "SLEEPING" and self.chip_conn.tone == "ok":
             self.set_connection("reconnecting")
 
+    _WAKE_LOOK = {
+        "asleep": ("Asleep · say “okay Raya”", "neutral",
+                   "Only the on-device wake-word detector hears the mic; nothing is sent until you say "
+                   "“okay Raya”, “hey buddy” or start with “Raya …”. Click to wake Raya."),
+        "awake": ("Awake", "live", "Listening for your command; sleeps again after a short quiet spell. "
+                  "Click to put Raya to sleep now."),
+        "listen_all": ("Listening to everything", "warn",
+                       "Hears the whole conversation until you say “Raya, stop listening” or “Raya, go to sleep”. "
+                       "Click to stop."),
+    }
+
+    def set_wake_state(self, state: str) -> None:
+        text, tone, tip = self._WAKE_LOOK.get(state, (state, "neutral", ""))
+        self.chip_wake.set(text, tone, tip)
+        if hasattr(self.stage, "set_wake_state"):
+            self.stage.set_wake_state(state)
+        if hasattr(self, "convo"):
+            note = {"asleep": "Raya is asleep.", "awake": "Raya is awake.",
+                    "listen_all": "Raya is listening to everything."}.get(state)
+            if note and getattr(self, "_last_wake_note", None) != note:
+                self._last_wake_note = note
+                self.convo.add_note(note)
+
     def set_connection(self, state: str, detail: str = ""):
         """connected | connecting | reconnecting | offline (with a reason)."""
         text, tone = {"connected": ("Connected", "ok"), "connecting": ("Connecting…", "neutral"),
-                      "reconnecting": ("Reconnecting…", "warn"), "offline": ("Offline", "bad")
+                      "reconnecting": ("Reconnecting…", "warn"), "offline": ("Offline", "bad"),
+                      "asleep": ("Disconnected", "neutral")
                       }.get(state, (state, "neutral"))
         self.chip_conn.set(text, tone, detail or text)
         self._conn_detail = detail
@@ -2728,6 +2853,14 @@ class RayaUI:
     def on_interrupt(self, cb):
         self._win.on_interrupt = cb
 
+    @property
+    def on_wake_toggle(self):
+        return self._win.on_wake_toggle
+
+    @on_wake_toggle.setter
+    def on_wake_toggle(self, cb):
+        self._win.on_wake_toggle = cb
+
     def notify_phone_connected(self) -> None:
         """Thread-safe: the dashboard calls this from its asyncio thread."""
         self._win._phone_sig.emit()
@@ -2755,6 +2888,10 @@ class RayaUI:
 
     def set_connection(self, state: str, detail: str = "") -> None:
         self._win._conn_sig.emit(state, detail)
+
+    def set_wake_state(self, state: str) -> None:
+        """Thread-safe: asleep | awake | listen_all (the chip in the top bar)."""
+        self._win._wake_sig.emit(state)
 
     def set_speaker(self, label: str, score) -> None:
         self._win._speaker_sig.emit(label, score)
@@ -2792,6 +2929,19 @@ class RayaUI:
         if not req.event.wait(req.timeout + 3):
             req.answer(False)
         return req.approved
+
+    def review_card(self, req) -> None:
+        """Show an approval card (actions/approval.PendingCard). Call from a worker
+        thread; approval.ask() then waits on the request itself."""
+        if threading.current_thread() is threading.main_thread():
+            raise RuntimeError("review_card must be called from a worker thread")
+        req.on_change = lambda card: self._win._card_edit_sig.emit(card)
+
+        def _watch():
+            req.event.wait(req.timeout + 5)
+            self._win._card_done_sig.emit(req)
+        threading.Thread(target=_watch, daemon=True).start()
+        self._win._confirm_sig.emit(req)
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)

@@ -62,6 +62,7 @@ from actions.web_search        import _news as _fetch_news_sync
 from memory.config_manager     import get_brief_enabled, get_audio_settings, get_voice_name, get_speaking_style, get_voice_gate
 from audio.engine              import AudioEngine, AudioSettings
 from actions.confirm           import DECLINED, preview, request_confirmation
+from actions                   import approval as cards   # approval cards (a local `approval` exists in _execute_tool)
 
 
 # File-changing actions that need on-screen approval. Read-only actions don't.
@@ -71,6 +72,33 @@ _FILE_WRITE_ACTIONS = {
 }
 
 
+# Tools that ask for approval themselves (actions/approval.py), after they've
+# looked up the contact and prepared the action, so the card shows real details.
+_CARD_TOOLS = {"mac_action", "computer_task"}
+# Tools that run in the background so the receive loop keeps listening, which is
+# what lets the user answer an approval card by voice.
+_BACKGROUND_TOOLS = {"mac_action", "computer_task"}
+
+
+def _mac_messaging(args: dict) -> bool:
+    """send_message for WhatsApp / iMessage on macOS goes through mac_action."""
+    if _platform.system() != "Darwin":
+        return False
+    p = str(args.get("platform") or "whatsapp").lower()
+    return any(k in p for k in ("whatsapp", "wapp", "imessage", "messages", "sms"))
+
+
+def _dedupe_key(name: str, args: dict) -> str:
+    """Gemini re-issues a pending call when the user speaks (e.g. "yes, send it")
+    while a card is open. Calls with the same key share one execution."""
+    if name == "mac_action":
+        return f"{name}:{str(args.get('action', '')).lower()}:{str(args.get('to', '')).strip().lower()}"
+    if name == "computer_task":
+        task = re.sub(r"\W+", " ", str(args.get("task", "")).lower()).strip()[:120]
+        return f"{name}:{task}"
+    return f"{name}:{json.dumps(args, sort_keys=True, default=str)}"
+
+
 def _approval_needed(name: str, args: dict) -> tuple[str, str] | None:
     """Return (title, detail) when a tool call must be approved by the user first.
 
@@ -78,6 +106,11 @@ def _approval_needed(name: str, args: dict) -> tuple[str, str] | None:
     itself, because their real action is only known after intent detection.
     """
     action = str(args.get("action", "")).lower().strip()
+
+    if name in _CARD_TOOLS:
+        return None          # these show their own approval card with the real details
+    if name == "send_message" and _mac_messaging(args):
+        return None          # routed to mac_action, which shows its own card
 
     if name == "send_message":
         return (
@@ -482,9 +515,9 @@ TOOL_DECLARATIONS = [
     {
         "name": "shutdown_raya",
         "description": (
-            "Shuts down the assistant completely. "
-            "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop Raya. "
+            "Quits the assistant app completely. Only when the user clearly asks to quit, close or "
+            "shut down Raya itself. For 'sleep', 'go to sleep', 'that's all', 'goodbye for now' or "
+            "'stop listening', use listening_mode with mode='sleep' instead. "
             "The user can say this in ANY language."
         ),
         "parameters": {
@@ -559,6 +592,71 @@ TOOL_DECLARATIONS = [
     }
 },
     {
+        "name": "listening_mode",
+        "description": (
+            "Changes how Raya listens. mode='sleep': go back to sleep now (the user says sleep, go to "
+            "sleep, that's all, goodbye for now, stop listening). mode='normal': leave listen-to-everything "
+            "mode and answer only when addressed. Listen-to-everything can only be switched on by the user "
+            "saying 'Raya, listen to everything' themselves, never by this tool."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {"mode": {"type": "STRING", "description": "sleep | normal"}},
+            "required": ["mode"]
+        }
+    },
+    {
+        "name": "mac_action",
+        "description": (
+            "Do something in the user's Mac apps, with an approval card and a check of the result. "
+            "Actions: whatsapp_message, whatsapp_call, phone_call (regular call through their iPhone), "
+            "facetime_call, imessage, email (Gmail in Chrome), calendar_event, note, music, dictate "
+            "(type text into the field the user is working in). "
+            "Pass contact names exactly as the user said them ('mom', 'Ravi'); the tool looks them up "
+            "in Contacts, so never ask for a phone number or address first. "
+            "'draft', 'write' or 'prepare' a message or mail → send=false; 'send' → send=true. "
+            "For 'call X' without an app named, ask once: WhatsApp, phone or FaceTime? "
+            "Sending and calling wait for the user's approval on a card (they can answer by voice): "
+            "say in a few words what you're about to do and that it's waiting for them. "
+            "Report only what the result says happened."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action":  {"type": "STRING", "description": "whatsapp_message | whatsapp_call | phone_call | facetime_call | imessage | email | calendar_event | note | music | dictate"},
+                "to":      {"type": "STRING", "description": "Contact name, phone number or e-mail address, as the user said it"},
+                "text":    {"type": "STRING", "description": "Message text, mail body, note text, or text to dictate. Write it the way the user would, in their language."},
+                "subject": {"type": "STRING", "description": "Mail subject, event title or note title"},
+                "send":    {"type": "BOOLEAN", "description": "false = only draft (default true for messages and mail)"},
+                "video":   {"type": "BOOLEAN", "description": "Video call instead of voice (whatsapp_call, facetime_call)"},
+                "start":   {"type": "STRING", "description": "Event start, ISO 8601 local time e.g. 2026-11-26T15:00"},
+                "end":     {"type": "STRING", "description": "Event end, ISO 8601 (default: one hour after start)"},
+                "location": {"type": "STRING", "description": "Event location"},
+                "command": {"type": "STRING", "description": "music: play | pause | next | previous | play <song or artist>"},
+                "app":     {"type": "STRING", "description": "music: Spotify or Music"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
+        "name": "computer_task",
+        "description": (
+            "Operates the Mac's screen for any task in any app or website that mac_action doesn't cover: "
+            "it looks at the window, clicks, types and presses keys, and checks the result, repeating "
+            "until the window shows the task is done. Use for 'open X and do Y', settings changes, "
+            "filling something in, working in an app's menus, or anything on screen. "
+            "Steps that send, call, buy, delete or post wait for the user's approval. "
+            "Pass the whole task in the user's words plus any details from the conversation."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "task": {"type": "STRING", "description": "The complete task, self-contained"},
+            },
+            "required": ["task"]
+        }
+    },
+    {
         "name": "save_memory",
         "description": (
             "Save an important personal fact about the user to long-term memory. "
@@ -607,6 +705,10 @@ def _tool_detail(name: str, args: dict) -> str:
 KEEPALIVE_S = 30.0   # send a little silence after this long with nothing sent to Gemini
 
 
+class _GoToSleep(Exception):
+    """Raised inside the session to close it and go back to sleep (wake words)."""
+
+
 class _GateReconnect(Exception):
     """Raised inside the session to reconnect with a different voice-gate mode."""
 
@@ -639,12 +741,26 @@ class RayaLive:
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
+        self.ui.on_wake_toggle    = self._toggle_wake
         self._turn_done_event: asyncio.Event | None = None
         self._dashboard: "DashboardServer | None" = None
         self._briefing_sent    = False          # morning briefing fires once per process
         self._sys_monitor      = SystemMonitor()  # persistent cooldown state
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
+        self._inflight: dict[str, dict] = {}        # background tool calls by dedupe key
+        self._cancelled_calls: set[str] = set()     # call ids Gemini cancelled (user spoke)
+        self._approval_buf: list[str] = []          # user speech while an approval card is open
+        self._approval_task: asyncio.Task | None = None
+        self._speaking_ended = 0.0                  # monotonic time Raya last stopped talking
+        # Wake words (audio/wake.py): asleep until the name / a wake phrase is heard.
+        self.wake = None                            # WakeController, or None = always listening
+        self._wake_ev: asyncio.Event | None = None
+        self._pending_wake = None                   # WakeEvent that opened this session
+        self._pending_texts: list[str] = []         # typed while asleep; sent once connected
+        self._sleeping = False                      # the session is closing to go to sleep
+        self._sleep_after_reply = False
+        self._last_activity = time.monotonic()
 
     def _make_remote_key(self):
         """Called from Qt main thread when user presses Remote Control."""
@@ -674,6 +790,17 @@ class RayaLive:
         return url, key, f"{url}/auto-login?key={key}", manual
 
     def _on_text_command(self, text: str):
+        # A typed reply while an approval card is open answers the card ("yes",
+        # "cancel", "change the time to 6"). Anything else goes on to Gemini.
+        if cards.pending() is not None:
+            r = cards.review_reply(text)
+            if r.get("handled"):
+                print(f"[Approval] typed reply → {r['intent']}")
+                if r.get("say") and hasattr(self.ui, "add_message"):
+                    self.ui.add_message("assistant", r["say"])
+                return
+        if self.wake is not None and self._typed_wake_command(text):
+            return
         if not self._loop or not self.session:
             return
         asyncio.run_coroutine_threadsafe(
@@ -686,6 +813,8 @@ class RayaLive:
 
     def set_speaking(self, value: bool):
         with self._speaking_lock:
+            if self._is_speaking and not value:
+                self._speaking_ended = time.monotonic()
             self._is_speaking = value
         if value:
             self.ui.set_state("SPEAKING")
@@ -775,6 +904,11 @@ class RayaLive:
             extra["realtime_input_config"] = types.RealtimeInputConfig(
                 automatic_activity_detection=types.AutomaticActivityDetection(disabled=True))
 
+        if self.wake is not None:
+            # Lets Gemini stay silent for speech that isn't meant for it (the
+            # TV, other people, listen-to-everything mode).
+            extra["proactivity"] = types.ProactivityConfig(proactive_audio=True)
+
         return types.LiveConnectConfig(
             **extra,
             response_modalities=["AUDIO"],
@@ -857,9 +991,27 @@ class RayaLive:
                 r = await loop.run_in_executor(None, lambda: file_controller(parameters=args, player=self.ui))
                 result = r or "Done."
 
+            elif name == "send_message" and _mac_messaging(args):
+                from actions.mac_actions import run as mac_run
+                plat = str(args.get("platform") or "whatsapp").lower()
+                act = "whatsapp_message" if "wapp" in plat or "whatsapp" in plat else "imessage"
+                r = await loop.run_in_executor(None, lambda: mac_run(
+                    act, {"to": args.get("receiver"), "text": args.get("message_text"), "send": True}, self.ui))
+                result = r or "No result."
+
             elif name == "send_message":
                 r = await loop.run_in_executor(None, lambda: send_message(parameters=args, response=None, player=self.ui, session_memory=None))
-                result = r or f"Message sent to {args.get('receiver')}."
+                result = r or f"Typed the message to {args.get('receiver')} and pressed Enter; not confirmed on screen."
+
+            elif name == "mac_action":
+                from actions.mac_actions import run as mac_run
+                r = await loop.run_in_executor(None, lambda: mac_run(str(args.get("action", "")), args, self.ui))
+                result = r or "No result."
+
+            elif name == "computer_task":
+                from actions.computer_agent import computer_task
+                r = await loop.run_in_executor(None, lambda: computer_task(parameters=args, player=self.ui, speak=self.speak))
+                result = r or "No result."
 
             elif name == "reminder":
                 r = await loop.run_in_executor(None, lambda: reminder(parameters=args, response=None, player=self.ui))
@@ -954,6 +1106,21 @@ class RayaLive:
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
 
+            elif name == "listening_mode":
+                mode = str(args.get("mode", "")).lower()
+                if self.wake is None:
+                    result = "Wake words are off, so Raya is always listening."
+                elif mode == "sleep":
+                    self._sleep_after_reply = True
+                    result = "Going to sleep after this reply. Say a very short goodbye."
+                elif mode == "normal":
+                    self.wake.end_listen_all()
+                    self._set_wake_ui("awake")
+                    result = "Listen-to-everything is off; answering only when addressed."
+                else:
+                    result = ("Only the user can turn on listen-to-everything, by saying 'Raya, listen to "
+                              "everything' or typing it. Tell them that.")
+
             elif name == "shutdown_raya":
                 self.ui.write_log("SYS: Shutdown requested.")
                 self.speak("Goodbye, sir.")
@@ -972,7 +1139,8 @@ class RayaLive:
             self.speak_error(name, e)
 
         if hasattr(self.ui, "tool_event"):
-            failed = result.startswith(f"Tool '{name}' failed") or result == DECLINED
+            failed = (result.startswith(f"Tool '{name}' failed") or result in (DECLINED, cards.DECLINED)
+                      or result.startswith("Not finished"))
             self.ui.tool_event(call_id, name, "failed" if failed else "done",
                                result[:200] if failed else "")
 
@@ -984,6 +1152,244 @@ class RayaLive:
             id=fc.id, name=name,
             response={"result": result}
         )
+
+    # ── wake words: asleep / awake / listen-to-everything ───────────────────
+
+    async def _setup_wake(self) -> None:
+        """Turn on wake words if configured (default on). Without the model or the
+        audio engine Raya keeps the old always-listening behaviour and says so."""
+        try:
+            cfg = json.loads(API_CONFIG_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+        self._wake_ev = asyncio.Event()
+        if not cfg.get("wake_words", True) or self.audio is None:
+            return
+        try:
+            from audio import wake as wk
+            if not wk.model_present():
+                self.ui.write_log(f"SYS: Downloading the on-device wake-word model (~{wk.MODEL_MB} MB, once)…")
+                await asyncio.get_event_loop().run_in_executor(None, wk.download_model)
+            self.wake = wk.WakeController(self._on_wake_event, awake_s=float(cfg.get("awake_seconds", 30)))
+            self.audio.wake = self.wake
+            self._set_wake_ui("asleep")
+            self.ui.write_log("SYS: Asleep. Say “okay Raya” or “hey buddy” — until then nothing leaves this Mac.")
+        except Exception as e:
+            self.wake = None
+            print(f"[Wake] disabled: {e}")
+            self.ui.write_log(f"ERR: Wake words unavailable ({str(e)[:100]}). Raya is always listening.")
+
+    def _set_wake_ui(self, state: str) -> None:
+        if hasattr(self.ui, "set_wake_state"):
+            self.ui.set_wake_state(state)
+        if state == "asleep":
+            self.ui.set_state("SLEEPING")
+            if hasattr(self.ui, "set_connection"):
+                self.ui.set_connection("asleep", "Asleep: only the on-device wake-word detector is listening.")
+
+    def _on_wake_event(self, ev) -> None:
+        """From the wake detector's thread."""
+        if self._loop is not None:
+            self._loop.call_soon_threadsafe(self._handle_wake_event, ev)
+
+    def _handle_wake_event(self, ev) -> None:
+        self._last_activity = time.monotonic()
+        if ev.kind == "stop":
+            self._request_sleep()
+            return
+        if ev.kind == "listen_all":
+            self._set_wake_ui("listen_all")
+            self.ui.write_log("SYS: Listening to everything until you say “Raya, stop listening”.")
+            if self.session is not None:
+                asyncio.ensure_future(self._send_listen_all_note())
+        else:
+            self._set_wake_ui(self.wake.state if self.wake else "awake")
+            if self.session is None:
+                self._pending_wake = ev
+        if self._wake_ev is not None:
+            self._wake_ev.set()
+
+    def _toggle_wake(self) -> None:
+        """The wake chip was clicked (GUI thread): wake Raya, or put it to sleep."""
+        if self.wake is None or self._loop is None:
+            return
+        if self.wake.state == "asleep":
+            self.wake.wake("typed", "click", command=True)
+        else:
+            self._loop.call_soon_threadsafe(self._request_sleep)
+
+    def _request_sleep(self) -> None:
+        if self.session is None:
+            if self.wake is not None:
+                self.wake.sleep()
+                self._set_wake_ui("asleep")
+            return
+        self._sleeping = True
+        if self.audio:
+            self.audio.flush()
+
+    async def _sleep_until_woken(self) -> None:
+        self.set_speaking(False)
+        self._set_wake_ui("asleep")
+        if self._dashboard:
+            await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
+        while self.wake is not None and self.wake.state == "asleep":
+            self._wake_ev.clear()
+            await self._wake_ev.wait()
+        self._set_wake_ui(self.wake.state if self.wake else "awake")
+        print("[Raya] ☀️ Woke up")
+
+    async def _watch_sleep(self) -> None:
+        """Close the session when it's time to sleep: asked to, or nothing has
+        happened for `awake_s` seconds (never in listen-to-everything mode)."""
+        while True:
+            await asyncio.sleep(0.5)
+            now = time.monotonic()
+            if self._sleep_after_reply and not self._is_speaking and not self._awaiting_reply \
+                    and now - self._speaking_ended > 1.0:
+                self._sleeping = True
+            if self._sleeping:
+                raise _GoToSleep()
+            w = self.wake
+            if w is None or w.state != "awake":
+                continue
+            busy = (self._is_speaking or cards.pending() is not None or self._inflight
+                    or self._phone_active or (self._awaiting_reply and now - self._last_user_speech < 60))
+            if busy:
+                self._last_activity = now
+                continue
+            idle_since = max(self._last_activity, self._last_user_speech, self._speaking_ended)
+            if now - idle_since > w.awake_s:
+                print(f"[Raya] {w.awake_s:.0f} s with nothing going on — going to sleep")
+                self._sleeping = True
+                raise _GoToSleep()
+
+    async def _after_wake(self) -> None:
+        """Right after connecting: typed commands, the wake briefing, or the
+        listen-to-everything note."""
+        ev, self._pending_wake = self._pending_wake, None
+        texts, self._pending_texts = self._pending_texts, []
+        session = self.session
+        if session is None:
+            return
+        for t in texts:
+            await session.send_client_content(turns=types.Content(parts=[types.Part(text=t)]), turn_complete=True)
+        if self.wake is not None and self.wake.state == "listen_all":
+            await self._send_listen_all_note()
+        elif ev is not None and ev.kind == "wake" and not ev.command and not texts:
+            try:
+                from actions.wake_briefing import build
+                user = ""
+                try:
+                    user = (json.loads(API_CONFIG_PATH.read_text(encoding="utf-8")).get("user_name") or "").strip()
+                except Exception:
+                    pass
+                note = await asyncio.get_event_loop().run_in_executor(None, lambda: build(user))
+                await session.send_client_content(turns=types.Content(parts=[types.Part(text=note)]),
+                                                  turn_complete=True)
+            except Exception as e:
+                print(f"[Wake] briefing failed: {e}")
+
+    async def _send_listen_all_note(self) -> None:
+        s = self.session
+        if s is None:
+            return
+        await s.send_client_content(turns=types.Content(parts=[types.Part(text=(
+            "[LISTEN_ALL] The user switched on listen-to-everything: from now on you hear the whole "
+            "conversation in the room. Say only 'Okay, I'm listening.' now. After that stay completely "
+            "silent unless someone says 'Raya' or clearly asks you something; keep the conversation in mind "
+            "so you can help when asked. Never act on what you overhear unless asked."))]), turn_complete=True)
+
+    def _typed_wake_command(self, text: str) -> bool:
+        """Typed text while wake words are on. Returns True if handled here."""
+        low = re.sub(r"[^a-z ]", "", text.lower()).strip()
+        low = re.sub(r"^(okay |ok |hey )?raya ", "", low)
+        if low in ("listen to everything",):
+            self.wake.listen_all()
+            self._on_wake_event(__import__("audio.wake", fromlist=["WakeEvent"]).WakeEvent(
+                "listen_all", "typed", time.monotonic()))
+            return True
+        if low in ("stop listening", "go to sleep", "sleep"):
+            if self._loop:
+                self._loop.call_soon_threadsafe(self._request_sleep)
+            return True
+        if self.wake.state == "asleep" or self.session is None:
+            self._pending_texts.append(text)
+            self.wake.wake("typed", "typed", command=True)
+            return True
+        self._last_activity = time.monotonic()
+        return False
+
+    # ── background tool calls and spoken approvals ──────────────────────────
+
+    def _start_background_call(self, session, fc) -> None:
+        """Run a tool without blocking the receive loop, merging duplicate calls."""
+        args = dict(fc.args or {})
+        key = _dedupe_key(fc.name, args)
+        entry = self._inflight.get(key)
+        if entry is not None:
+            entry["calls"].append(fc)
+            print(f"[Raya] ↺ {fc.name}: same request already running — sharing its result")
+            return
+        entry = {"calls": [fc]}
+        self._inflight[key] = entry
+
+        async def _run():
+            try:
+                fr = await self._execute_tool(fc)
+                result = (fr.response or {}).get("result", "")
+            except Exception as e:
+                traceback.print_exc()
+                result = f"Tool '{fc.name}' failed: {e}"
+            finally:
+                self._inflight.pop(key, None)
+            live = [c for c in entry["calls"] if c.id not in self._cancelled_calls]
+            cur = self.session
+            try:
+                if live and cur is session:
+                    await session.send_tool_response(function_responses=[
+                        types.FunctionResponse(id=c.id, name=c.name, response={"result": result})
+                        for c in live])
+                elif cur is not None:
+                    # The call was cancelled (or the session reconnected) but the action
+                    # still ran: tell Gemini what happened so it can report it truthfully.
+                    await cur.send_client_content(
+                        turns=types.Content(parts=[types.Part(text=(
+                            f"[ACTION RESULT] Your earlier {fc.name} request has finished. Result: {result} "
+                            "Tell the user what happened in one short sentence. Do not call the tool again."))]),
+                        turn_complete=True)
+            except Exception as e:
+                print(f"[Raya] ⚠️ couldn't deliver {fc.name} result: {e}")
+
+        asyncio.create_task(_run())
+
+    def _hear_while_card_open(self, piece: str) -> None:
+        """Collect the user's words while a card waits; judge them after a short pause."""
+        req = cards.pending()
+        if req is None:
+            return
+        # Ignore what may be Raya's own voice coming back through the speakers.
+        if self._is_speaking or time.monotonic() - self._speaking_ended < 0.8:
+            return
+        self._approval_buf.append(piece)
+        if self._approval_task and not self._approval_task.done():
+            self._approval_task.cancel()
+        self._approval_task = asyncio.create_task(self._review_spoken_reply(req))
+
+    async def _review_spoken_reply(self, req) -> None:
+        try:
+            await asyncio.sleep(1.1)
+        except asyncio.CancelledError:
+            return
+        words = _join_pieces(self._approval_buf)
+        self._approval_buf.clear()
+        if not words or req.done:
+            return
+        loop = asyncio.get_event_loop()
+        r = await loop.run_in_executor(None, lambda: cards.review_reply(words, req))
+        print(f"[Approval] heard {words!r} → {r.get('intent')}")
+        if r.get("handled") and r.get("say") and hasattr(self.ui, "add_message"):
+            self.ui.add_message("assistant", r["say"])
 
     async def _send_realtime(self):
         # One task per session, so this starts closed for every new session.
@@ -1244,11 +1650,13 @@ class RayaLive:
                             if txt:
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
+                                self._hear_while_card_open(txt)
                                 if hasattr(self.ui, "set_hearing_text"):
                                     self.ui.set_hearing_text(_join_pieces(in_buf))
 
                         if sc.turn_complete:
                             self._awaiting_reply = False
+                            self._last_activity = time.monotonic()
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
@@ -1312,7 +1720,18 @@ class RayaLive:
                                     self.ui.stop_camera_stream()
                                 asyncio.create_task(_cam_close())
 
-                    if response.tool_call:
+                    if getattr(response, "tool_call_cancellation", None):
+                        ids = list(response.tool_call_cancellation.ids or [])
+                        self._cancelled_calls.update(ids)
+                        if ids:
+                            print(f"[Raya] Gemini cancelled call(s) {ids} — the actions keep running")
+
+                    if response.tool_call and all(
+                            fc.name in _BACKGROUND_TOOLS for fc in (response.tool_call.function_calls or [])):
+                        for fc in response.tool_call.function_calls or []:
+                            print(f"[Raya] 📞 {fc.name} (background)")
+                            self._start_background_call(session, fc)
+                    elif response.tool_call:
                         fn_responses = []
                         for fc in (response.tool_call.function_calls or []):
                             print(f"[Raya] 📞 {fc.name}")
@@ -1533,6 +1952,8 @@ class RayaLive:
                 self._put_out(chunk)
 
     def _on_phone_connected(self) -> None:
+        if self.wake is not None and self.wake.state == "asleep":
+            self.wake.wake("phone", "phone", command=True)
         self.ui.write_log("SYS: Phone connected via Remote Dashboard.")
         self.ui.notify_phone_connected()
 
@@ -1617,6 +2038,17 @@ class RayaLive:
     async def run(self):
         self._loop = asyncio.get_event_loop()
 
+        # Mac control: say once at startup which macOS permissions are still off.
+        if _platform.system() == "Darwin":
+            try:
+                from actions.mac.perms import missing_text, request_missing
+                _missing = missing_text()
+                if _missing:
+                    self.ui.write_log(f"SYS: {_missing}")
+                    request_missing()
+            except Exception as e:
+                print(f"[Mac] permission check skipped: {e}")
+
         # Phone dashboard (optional — needs: pip install fastapi "uvicorn[standard]" cryptography).
         # Prepared here but NOT listening: it starts when you press Remote Control
         # and stops itself when no phone has used it for a while.
@@ -1670,7 +2102,11 @@ class RayaLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
+        await self._setup_wake()
+
         while True:
+            if self.wake is not None and self.wake.state == "asleep":
+                await self._sleep_until_woken()
             try:
                 print("[Raya] Connecting...")
                 if hasattr(self.ui, "set_connection"):
@@ -1693,6 +2129,14 @@ class RayaLive:
                     self._turn_done_event = asyncio.Event()
                     if self.gate is not None:
                         self.gate.reset()                # drop any turn begun while connecting
+                    if self.wake is not None:
+                        ev = self._pending_wake
+                        if ev is not None and (ev.kind in ("typed", "phone") or
+                                               (ev.kind == "wake" and not ev.command)):
+                            # Woken by click/typing/phone: the seconds before aren't meant for
+                            # Gemini. Just "okay Raya": the briefing answers it.
+                            self.wake.drop_held()
+                        self.wake.session_ready = True
 
                     # Reset transient state that must not carry over from a previous session
                     self._pending_vision       = None
@@ -1722,7 +2166,10 @@ class RayaLive:
                         tg.create_task(self._relay_phone_audio())
 
                     # Morning briefing — fires once per process launch (if enabled)
-                    if not self._briefing_sent and get_brief_enabled():
+                    if self.wake is not None:
+                        tg.create_task(self._watch_sleep())
+                        tg.create_task(self._after_wake())
+                    elif not self._briefing_sent and get_brief_enabled():
                         self._briefing_sent = True
                         tg.create_task(self._send_startup_briefing())
 
@@ -1737,8 +2184,8 @@ class RayaLive:
                 # exception escape the while-loop and causing asyncio.run() to
                 # start shutdown — resulting in "executor after shutdown" errors).
                 err_str = str(e)
-                if self._quick_reconnect:
-                    err_str = ""                          # planned: voice-gate mode change
+                if self._quick_reconnect or self._sleeping:
+                    err_str = ""                          # planned: voice-gate mode change or sleep
                 else:
                     print(f"[Raya] Error ({type(e).__name__}): {e}")
                     traceback.print_exc()
@@ -1775,12 +2222,22 @@ class RayaLive:
             finally:
                 self.session = None
                 self.out_queue = None                    # its sender is gone; nothing queued now would be sent
+                if self.wake is not None:
+                    self.wake.session_ready = False
 
             self.set_speaking(False)
             self.ui.set_state("SLEEPING")
 
             if self._dashboard:
                 await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
+
+            if self._sleeping:
+                self._sleeping = False
+                self._sleep_after_reply = False
+                self.wake.sleep()
+                self._set_wake_ui("asleep")
+                print("[Raya] 💤 Asleep — listening only for “Raya” on this Mac.")
+                continue
 
             delay = getattr(self, "_conn_backoff", 3)
             if self._quick_reconnect:

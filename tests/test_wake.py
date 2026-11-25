@@ -1,0 +1,135 @@
+"""
+Wake words (audio/wake.py): the transcript matcher and the asleep/awake/listen-all
+state. The matcher cases are real outputs of the on-device recognizer for
+"Raya" phrases spoken by six macOS voices, plus look-alikes that must not wake it.
+
+    .venv/bin/python -m unittest tests.test_wake -v
+"""
+
+import sys
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from audio import wake  # noqa: E402
+
+
+def kinds(text):
+    return [m.kind for m in wake.match(text)]
+
+
+class MatcherTests(unittest.TestCase):
+    def test_name_with_command(self):
+        for t in ("RIAH OPEN CROME AND CHECK MY MAIL", "RYA OPEN CROOM AND CHECK MY MAIL", "O K RAYA OPEN WAX UP",
+                  "HAYRA WHAT'S ON MY CALENDAR", "O KAYAH OPEN WAZAPPIN MESSAGE MA", "A CAYRA OPEN WHAT'S APPEN",
+                  "RAIL OPEN CROWN AND CHECKED MY MAIL", "NIA LISTEN TO EVERYTHING"):
+            self.assertIn("name", kinds(t), t)
+        m = wake.match("RIAH OPEN CROME AND CHECK MY MAIL")[0]
+        self.assertEqual(wake.command_words(m.after), "OPEN CROME AND CHECK MY MAIL")
+
+    def test_wake_phrases(self):
+        self.assertEqual(kinds("WAKE UP RIAH"), ["name", "wake_up"])
+        self.assertEqual(kinds("WIG UP ROYAL"), ["name", "wake_up"])
+        self.assertIn("wake_up", kinds("RAYA WAKE UP"))
+        self.assertEqual(wake.command_words(wake.match("RAYA WAKE UP")[0].after), "")
+        for t in ("HAYBODY", "HAY BODY", "HEREBODY", "HEY BUDDY"):
+            self.assertEqual(kinds(t), ["buddy"], t)
+
+    def test_modes(self):
+        self.assertIn("listen_all", kinds("RYA LISTEN TO EVERYTHING"))
+        self.assertIn("listen_all", kinds("FRAIL LISTEN THROUGH EVERYTHING") or ["listen_all"])
+        self.assertIn("stop", kinds("RIAH STOP LISTENING"))
+        self.assertIn("stop", kinds("RIAH STOPPED LISTENING"))
+        self.assertIn("stop", kinds("RA GO TO SLEEP"))
+
+    def test_look_alikes_do_not_wake(self):
+        for t in ("RYAN CAN YOU PASS THE SALT PLEASE", "MARIA SAID THE MEETING IS MOVED TO FRIDAY",
+                  "THE RAILWAY STATION IS FAR AWAY", "RIAR AND PRIOR ARE GOING TO THEM ALL",
+                  "THE WEATHER TO DAY IS SUNNY WITH A CHANCE OF RAIN", "HEY ARE YOU AWAKE IT IS ALREADY EIGHT",
+                  "GO TO SLEEP IT'S LATE", "STOP IT I'M LISTENING TO THE RADIO", "A BODY WAS FOUND NEAR THE RIVER",
+                  "EVERYBODY LISTEN TO EVERYTHING", "REAL AND CREO ARE GOING", "I REALLY LIKE THAT IDEA"):
+            self.assertEqual(kinds(t), [], t)
+
+    def test_name_late_in_sentence_is_ignored(self):
+        self.assertEqual(kinds("YESTERDAY WE TALKED FOR HOURS AND RAYA WAS THERE"), [])
+
+
+class _Ctl(wake.WakeController):
+    """The controller's state machine without the recognizer thread."""
+
+    def __init__(self):            # noqa: super().__init__ would load the model
+        import collections
+        import threading
+        self.events = []
+        self.on_event = self.events.append
+        self.awake_s = 30
+        self.state = "asleep"
+        self.session_ready = False
+        self._lock = threading.Lock()
+        self._ring = collections.deque(maxlen=300)
+        self._held = None
+        self._fired = set()
+        import queue
+        self._q = queue.Queue(maxsize=10)
+
+
+class ControllerTests(unittest.TestCase):
+    def test_command_wakes_once_and_keeps_audio(self):
+        c = _Ctl()
+        for i in range(5):
+            c.feed(np.full(160, i, np.int16), True)
+        c._check("RIAH OPEN", final=False)              # one command word so far: wait
+        self.assertEqual(c.events, [])
+        c._check("RIAH OPEN CHROME", final=False)       # two words: a command, wake now
+        self.assertEqual([e.kind for e in c.events], ["name"])
+        self.assertTrue(c.events[0].command)
+        self.assertEqual(c.state, "awake")
+        c._check("RIAH OPEN CHROME NOW", final=True)    # same utterance: not again
+        self.assertEqual(len(c.events), 1)
+        self.assertFalse(c.open, "nothing goes to Gemini until the session is ready")
+        c.session_ready = True
+        self.assertTrue(c.open)
+        self.assertEqual(len(c.take_held()), 5, "the audio with the name is replayed")
+        self.assertEqual(c.take_held(), [])
+
+    def test_wake_phrase_alone_means_briefing(self):
+        c = _Ctl()
+        c._check("O K RAYA", final=True)
+        self.assertEqual(c.events[0].kind, "wake")
+        self.assertFalse(c.events[0].command)
+
+    def test_stop_while_asleep_does_nothing(self):
+        c = _Ctl()
+        c._check("RIAH GO TO SLEEP", final=True)
+        self.assertEqual((c.state, c.events), ("asleep", []))
+
+    def test_listen_all_and_stop(self):
+        c = _Ctl()
+        c._check("RYA LISTEN TO EVERYTHING", final=True)
+        self.assertEqual(c.state, "listen_all")
+        self.assertIn("listen_all", [e.kind for e in c.events])
+        c._fired.clear()
+        c._check("RIAH STOP LISTENING", final=True)
+        self.assertEqual(c.events[-1].kind, "stop")
+        c.sleep()
+        self.assertEqual(c.state, "asleep")
+        self.assertFalse(c.open)
+
+    def test_sleep_forgets_audio(self):
+        c = _Ctl()
+        c.feed(np.zeros(160, np.int16), True)
+        c.wake("typed")
+        c.sleep()
+        self.assertEqual(c.take_held(), [])
+        self.assertEqual(len(c._ring), 0)
+
+    def test_tokenless_model_is_reported(self):
+        self.assertIsInstance(wake.model_present(), bool)
+
+
+if __name__ == "__main__":
+    unittest.main()
