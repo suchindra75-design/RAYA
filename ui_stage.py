@@ -18,6 +18,7 @@ is moving with sound and drops to 15 fps otherwise; under the OS
 from __future__ import annotations
 
 import math
+import os
 import time
 
 from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
@@ -346,13 +347,14 @@ class VoiceStage(QWidget):
         self._refresh()
 
         # Animated backdrop: the static gradient stays cached; the constellation
-        # is drawn over it into one frame per tick (20 fps awake, 8 fps asleep,
+        # is drawn over it into one frame per tick (10 fps awake, 4 fps asleep,
         # still under reduce-motion) that the ribbon also copies its background from.
         self.backdrop = Constellation()
         self._frame: QPixmap | None = None
         self._anim = QTimer(self)
         self._anim.timeout.connect(self._animate)
-        self._anim.start(50)
+        if not os.environ.get("RAYA_NO_ANIM"):
+            self._anim.start(self.FRAME_MS["off"])
 
     # ── public API (called on the GUI thread) ─────────────────────────────
 
@@ -414,10 +416,14 @@ class VoiceStage(QWidget):
         self._name = name
         self._refresh()
 
+    # Frame interval per wake state. The backdrop moves slowly, so a low rate
+    # looks smooth; repainting the whole stage is what costs CPU on screen.
+    FRAME_MS = {"asleep": 250, "awake": 100, "listen_all": 100, "off": 125}
+
     def set_wake_state(self, state: str) -> None:
         """asleep | awake | listen_all — changes the backdrop's look (eased)."""
         self.backdrop.state = state
-        self._anim.setInterval(125 if state == "asleep" else 50)
+        self._anim.setInterval(self.FRAME_MS.get(state, 125))
         self._refresh()
 
     @property
@@ -443,7 +449,8 @@ class VoiceStage(QWidget):
         return frame.copy(rect)
 
     def _animate(self) -> None:
-        if not self.isVisible() or self.width() < 10:
+        win = self.window()
+        if not self.isVisible() or self.width() < 10 or (win is not None and win.isMinimized()):
             return
         if reduce_motion() and self._frame is not None and self._frame.size() == self.size():
             return
@@ -451,7 +458,6 @@ class VoiceStage(QWidget):
             self.backdrop.step()
         pm = QPixmap(self._background())
         p = QPainter(pm)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         self.backdrop.paint(p, pm.width(), pm.height())
         p.end()
         self._frame = pm

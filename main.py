@@ -1656,7 +1656,6 @@ class RayaLive:
 
                         if sc.turn_complete:
                             self._awaiting_reply = False
-                            self._last_activity = time.monotonic()
                             if self._turn_done_event:
                                 self._turn_done_event.set()
 
