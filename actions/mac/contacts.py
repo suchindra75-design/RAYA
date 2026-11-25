@@ -152,11 +152,113 @@ def all_people() -> list[Person]:
 
 
 def me() -> Person | None:
+    if authorization() != "granted":
+        try:
+            found = _via_app("me")
+        except PermissionError:
+            return None
+        return found[0] if found else None
     try:
         c, err = _store().unifiedMeContactWithKeysToFetch_error_(_keys(), None)
     except Exception:
         return None
     return _to_person(c) if c is not None else None
+
+
+# ── Fallback: ask the Contacts app ────────────────────────────────────────────
+# A process started from Terminal (or any app without a Contacts usage string)
+# can't get the Contacts permission: macOS refuses silently and never lists it.
+# Asking the Contacts app over Apple Events needs only the Automation permission,
+# which macOS does prompt for ("… wants to control Contacts").
+
+_AS_PEOPLE = """
+on run argv
+    set FS to character id 31
+    set RS to character id 30
+    set out to ""
+    tell application "Contacts"
+        if item 1 of argv is "me" then
+            set ps to {my card}
+        else
+            set ps to every person
+        end if
+        repeat with p in ps
+            set ln to (name of p as text) & FS & (nickname of p as text) & FS & (organization of p as text) & FS
+            repeat with ph in phones of p
+                set ln to ln & (label of ph as text) & "=" & (value of ph as text) & RS
+            end repeat
+            set ln to ln & FS
+            repeat with em in emails of p
+                set ln to ln & (label of em as text) & "=" & (value of em as text) & RS
+            end repeat
+            set out to out & ln & linefeed
+        end repeat
+    end tell
+    return out
+end run
+"""
+
+_app_cache: dict[str, tuple[float, list]] = {}
+
+
+def _clean_label(lab: str) -> str:
+    lab = re.sub(r"^_\$!<|>!\$_$", "", lab or "")
+    return "" if lab == "missing value" else lab
+
+
+def _parse_people(out: str) -> list[Person]:
+    people = []
+    for line in out.split("\n"):            # not splitlines(): it also splits on \x1e
+        parts = line.rstrip("\r").split("\x1f")
+        if len(parts) < 5:
+            continue
+        name, nick, org, phones, emails = (x if x != "missing value" else "" for x in parts[:5])
+
+        def _pairs(blob):
+            res = []
+            for item in blob.split("\x1e"):
+                if "=" in item:
+                    lab, val = item.split("=", 1)
+                    if val and val != "missing value":
+                        res.append((_clean_label(lab), val))
+            return res
+        people.append(Person(name=name or org, phones=_pairs(phones), emails=_pairs(emails),
+                             nickname=nick, organization=org))
+    return people
+
+
+def _via_app(which: str = "all") -> list[Person]:
+    """Everyone (or just your own card) read through the Contacts app; cached for a minute."""
+    import time
+    hit = _app_cache.get(which)
+    if hit and time.monotonic() - hit[0] < 60:
+        return hit[1]
+    from . import apps
+    from .ax import find_running
+    was_running = find_running("com.apple.AddressBook") is not None
+    ok, out = apps.run_applescript(_AS_PEOPLE, which, timeout=40)
+    if not was_running:
+        apps.run_applescript('on run argv\ntell application "Contacts" to quit\nend run', timeout=5)
+    if not ok:
+        if "-1743" in out or "not allowed" in out.lower() or "not authori" in out.lower():
+            raise PermissionError(
+                "macOS blocked Raya from reading Contacts. Turn on Contacts under the app that runs Raya "
+                "in System Settings → Privacy & Security → Automation, then ask again.")
+        if "-1728" in out and which == "me":
+            return []                     # no "my card" set
+        raise PermissionError(f"I couldn't read Contacts: {out[:120]}")
+    people = _parse_people(out)
+    _app_cache[which] = (time.monotonic(), people)
+    return people
+
+
+def _everyone() -> list[Person]:
+    st = authorization()
+    if st == "not_determined":
+        request_access(timeout=15)        # shows macOS's prompt where the app is allowed to ask
+    if authorization() == "granted":
+        return all_people()
+    return _via_app("all")
 
 
 def _score(query: str, p: Person) -> int:
@@ -185,21 +287,19 @@ def _score(query: str, p: Person) -> int:
 
 
 def search(query: str, limit: int = 5) -> list[Person]:
-    """People whose name matches, best first. Requires the Contacts permission."""
-    if authorization() != "granted" and not request_access():
-        raise PermissionError("Contacts access is off. Turn it on in System Settings → "
-                              "Privacy & Security → Contacts for the app that runs Raya.")
+    """People whose name matches, best first (Contacts permission, or Automation of the Contacts app)."""
     q = (query or "").strip()
     if not q:
         return []
+    people = _everyone()                  # raises PermissionError when neither way works
     if looks_like_phone(q):
         want = normalize_phone(q)[-9:]
-        hits = [p for p in all_people() if any(normalize_phone(n)[-9:] == want for _, n in p.phones)]
+        hits = [p for p in people if any(normalize_phone(n)[-9:] == want for _, n in p.phones)]
         for p in hits:
             p.score = 100
         return hits[:limit]
     scored = []
-    for p in all_people():
+    for p in people:
         s = _score(q, p)
         if s:
             p.score = s

@@ -172,6 +172,35 @@ def open_chat(digits: str, text: str | None = None, expect_name: str = "", timeo
     return Chat(a, r[1], r[2])
 
 
+def list_matches(name: str, titled: list) -> list:
+    """Chat-list rows (title, element) that `name` refers to, best tier only.
+
+    Exact title first; then a title whose words start the heard name ("Lallu" for
+    a mis-heard "Lallu you is myself") or the other way round ("Lallu" for a chat
+    "Lallu Kumar"). Group chats and Raya-sounding junk are left to the caller's
+    card and checks; several equally good rows are returned so the caller asks."""
+    want = _norm(name).lower().strip(" .,!?")
+    wwords = want.split()
+    if not wwords:
+        return []
+    tiers: list[list] = [[], [], [], []]
+    for title, el in titled:
+        t = title.lower().strip()
+        twords = t.split()
+        if t == want:
+            tiers[0].append((title, el))
+        elif twords and wwords[:len(twords)] == twords:
+            tiers[1].append((title, el))
+        elif len(wwords) <= len(twords) and twords[:len(wwords)] == wwords:
+            tiers[2].append((title, el))
+        elif twords and twords[0] == wwords[0] and len(wwords[0]) >= 3:
+            tiers[3].append((title, el))          # same first name only
+    for tier in tiers:
+        if tier:
+            return tier
+    return []
+
+
 def open_chat_from_list(name: str, timeout: float = 6.0) -> Chat:
     """Fallback without a phone number: open a chat whose title is exactly `name`
     in the visible chat list. Refuses when several chats match."""
@@ -180,20 +209,22 @@ def open_chat_from_list(name: str, timeout: float = 6.0) -> Chat:
     w = window(a)
     if w is None:
         raise WhatsAppError("WhatsApp has no open window.")
-    want = _norm(name).lower()
-    rows = []
+    titled = []
     for b in ax.find_all(w, roles={"AXButton"}, limit=600):
         lab = _norm(ax.label(b))
-        title = re.sub(r",\s*\d+ unread messages?.*$", "", lab).strip().lower()
-        if title == want:
-            rows.append(b)
+        title = re.sub(r",\s*\d+ unread messages?.*$", "", lab).strip()
+        if title:
+            titled.append((title, b))
+    rows = list_matches(name, titled)
     if not rows:
-        raise WhatsAppError(f"I couldn't find '{name}' in Contacts or in WhatsApp's chat list.")
+        raise WhatsAppError(f"I couldn't find '{name}' in WhatsApp's chat list.")
     if len(rows) > 1:
-        raise WhatsAppError(f"Several WhatsApp chats are called '{name}'.")
-    ax.perform(rows[0])
+        names = ", ".join(t for t, _ in rows[:4])
+        raise WhatsAppError(f"Several WhatsApp chats could be '{name}': {names}. Which one?")
+    title, row = rows[0]
+    ax.perform(row)
     r = ax.wait_for(lambda: (lambda w2: (w2, header(w2)) if w2 is not None and
-                             header_matches(header(w2), name) else None)(window(a)), timeout=timeout)
+                             header_matches(header(w2), title) else None)(window(a)), timeout=timeout)
     if not r:
         raise WhatsAppError(f"Couldn't open the chat with {name}.")
     return Chat(a, r[0], r[1])

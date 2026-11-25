@@ -58,6 +58,22 @@ class MatcherTests(unittest.TestCase):
                   "EVERYBODY LISTEN TO EVERYTHING", "REAL AND CREO ARE GOING", "I REALLY LIKE THAT IDEA"):
             self.assertEqual(kinds(t), [], t)
 
+    def test_indian_language_talk_does_not_wake(self):
+        # Whisper's English model on Hindi / Telugu / Kannada / Bengali room talk
+        # (macOS Lekha, Geeta, Soumya, Piya voices): raha, raa, Raja, Riya, Rada.
+        for t in ("RAJA PLAYA KAL ARAHI HEI", "RIA CO PHONE KADOUZERA", "RAJA YOU ARE GOING TO KEEP WELL LADO",
+                  "KOTHI KOTHI RA AND TARU", "RADA TWADA RADA RADA", "RA YARA MATA QUE HO GORNA",
+                  "RAJA KALASHBI", "OKAY RA I'LL CALL YOU LATER", "RIYA COME HERE", "RIA"):
+            self.assertEqual(kinds(t), [], t)
+
+    def test_weak_name_forms_need_context(self):
+        self.assertEqual(kinds("RIA OPEN WHATSAPP"), ["name"])        # a command follows
+        self.assertEqual(kinds("HEY RIA"), ["name"])                  # greeted
+        self.assertEqual(kinds("WAKE UP RAJA"), ["name", "wake_up"])
+        self.assertEqual(kinds("OKIRAYA"), ["name"])                  # Indian-English "okay Raya"
+        self.assertEqual(kinds("OKAY RYAN"), ["name"])
+        self.assertEqual(kinds("HEY RYAN WHAT'S UP"), [])
+
     def test_name_late_in_sentence_is_ignored(self):
         self.assertEqual(kinds("YESTERDAY WE TALKED FOR HOURS AND RAYA WAS THERE"), [])
 

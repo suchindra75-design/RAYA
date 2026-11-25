@@ -99,23 +99,50 @@ def _edit1(a: str, b: str) -> bool:
     return any(a == b[:i] + b[i + 1:] for i in range(len(b)))
 
 
-def is_name(word: str) -> bool:
+_STRONG_WORDS = {"RAYA", "RAIA", "RAYAH", "RAIYA", "RAAYA", "RIAH", "RYAH", "RAWYA", "RAYYA"}
+# Words that, right after "okay"/"hey", are how a run-together greeting hides the name.
+_GREET_MERGED = ("OKAY", "OKI", "OKE", "OKAI", "HEY", "HAY")
+_GREETINGS = {"OKAY", "OK", "HEY", "HAY", "HI", "O", "OKI"}
+# A weak name form ("Ria", "Raja") only counts when one of these follows it:
+# family talk says "Raja, you…", "Riya, come here", not "Riya, open WhatsApp".
+_COMMAND = {"OPEN", "SEND", "MESSAGE", "TEXT", "CALL", "PLAY", "PAUSE", "STOP", "WHAT", "WHAT'S", "WHATS",
+            "CHECK", "DRAFT", "WRITE", "TYPE", "SEARCH", "EMAIL", "MAIL", "WHATSAPP", "LISTEN", "GO",
+            "TELL", "SHOW", "FIND", "REMIND", "SET", "TURN", "CLOSE", "START", "CAN", "COULD", "PLEASE",
+            "READ", "SCHEDULE", "WAKE", "HOW", "MAKE", "TAKE", "SAVE", "NOTE", "ADD", "CREATE", "REPLY",
+            "LOOK", "SWITCH", "MUTE", "VOLUME", "SKIP", "NEXT", "BOOK", "ORDER", "WHERE", "WHEN", "WHO"}
+
+
+def name_strength(word: str) -> int:
+    """0: not the name. 1: could be the name but is also an everyday word or
+    name in Indian languages (Ria/Riya, Ra/raa, Raja, Rania): needs context.
+    2: clearly "Raya". 3: a greeting run into the name ("OKIRAYA")."""
     w = re.sub(r"[^A-Z]", "", word.upper())
-    if not w or w in _NOT_NAME or len(w) > 8:
-        return False
+    if not w or w in _NOT_NAME or len(w) > 9:
+        return 0
+    for g in _GREET_MERGED:                           # "OKIRAYA", "OKAYRAYA", "HEYRAYA"
+        if w.startswith(g) and name_strength(w[len(g):]) >= 2:
+            return 3
+    if w[:1] in ("K", "C") and _key(w[1:]) in _OKAY_MERGED:
+        return 3                                      # "O KAYAH", "A CAIAH": okay + Raya
+    if w in _STRONG_WORDS or _key(w) == "RAIA":
+        return 2
+    if len(w) > 8:
+        return 0
     cands = [w]
-    for g in _GREET:                                  # "HAYRA", "HEYRA", "OKAYRAYA"
+    for g in _GREET:                                  # "HAYRA", "HEYRA"
         if w.startswith(g) and len(w) - len(g) >= 2:
             cands.append(w[len(g):])
-    if w[:1] in ("K", "C") and _key(w[1:]) in _OKAY_MERGED:
-        return True
     for c in cands:
         if c in _NOT_NAME or (c.endswith("N") and len(c) > 2) or len(c) > 6:
             continue
         k = _key(c)
         if k in _NAME_KEYS or (k.startswith("R") and _edit1(k, "RAIA")):
-            return True
-    return False
+            return 1
+    return 0
+
+
+def is_name(word: str) -> bool:
+    return name_strength(word) > 0
 
 
 @dataclass
@@ -131,17 +158,35 @@ def match(text: str) -> list[Match]:
     t = re.sub(r"\bO K\b", "OKAY", re.sub(r"\s+", " ", text.upper())).strip()
     words = t.split(" ") if t else []
     out: list[Match] = []
+    wake_up = bool(_WAKE_UP.search(t))
     for i, w in enumerate(words[:3]):
-        if is_name(w):
-            rest = " ".join(words[i + 1:])
-            out.append(Match("name", rest))
-            if _STOP.search(rest):
-                out.append(Match("stop", rest))
-            elif _LISTEN_ALL.search(rest):
-                out.append(Match("listen_all", rest))
-            elif _WAKE_UP.search(rest) or _WAKE_UP.search(" ".join(words[:i])):
-                out.append(Match("wake_up", rest))
-            return out
+        strength = name_strength(w)
+        if not strength:
+            continue
+        before = words[:i]
+        rest_words = words[i + 1:]
+        rest = " ".join(rest_words)
+        greeted = bool(before) and before[-1] in _GREETINGS
+        only_filler = all(b in _GREETINGS or b in ("SO", "AND", "UM", "UH", "HMM") for b in before)
+        commanded = bool(rest_words) and rest_words[0] in _COMMAND     # "Ria, open…" (not "ra, I'll call")
+        key = _key(re.sub(r"[^A-Z]", "", w))
+        ok = (strength == 3 or wake_up
+              or (strength == 2 and only_filler)
+              or (strength == 1 and greeted and key != "RA")      # "okay ra" is everyday Telugu-English
+              or commanded)
+        if not ok:
+            continue
+        out.append(Match("name", rest))
+        if _STOP.search(rest):
+            out.append(Match("stop", rest))
+        elif _LISTEN_ALL.search(rest):
+            out.append(Match("listen_all", rest))
+        elif _WAKE_UP.search(rest) or _WAKE_UP.search(" ".join(before)):
+            out.append(Match("wake_up", rest))
+        return out
+    # "okay Ryan": Whisper's favourite spelling of "okay Raya" (but not "hey Ryan")
+    if len(words) >= 2 and words[0] in ("OKAY", "OK") and words[1] == "RYAN":
+        return [Match("name", " ".join(words[2:]))]
     # "wake up Raya": after WAKE UP the name may also come out as ROYAL / …RIA
     if _WAKE_UP.match(t) and any(is_name(w) or w in ("ROYAL", "RAYAL") or (w.endswith("RIA") and len(w) <= 6)
                                  for w in words[1:4]):
@@ -324,6 +369,7 @@ class WakeController:
             print(f"[WakeDbg] heard {norm!r} → {[m.kind for m in match(norm)]} while {self.state}")
         self._fired.clear()
         self._continued = continued
+        self._heard = norm
         if norm:
             self._check(norm, final=True)
 
@@ -347,7 +393,9 @@ class WakeController:
                     continue
                 self._fired.add(m.kind)
                 phrase = "hey buddy" if m.kind == "buddy" else "Raya"
-                print(f"[Wake] woke on “{phrase}”{' with a command' if cmd else ''}")
+                # The one short utterance that woke Raya (local log only), so wrong wakes can be tuned out.
+                print(f"[Wake] woke on “{phrase}”{' with a command' if cmd else ''} "
+                      f"(heard {getattr(self, '_heard', text)[:60]!r})")
                 self.wake("wake" if (m.kind == "buddy" or not cmd) else "name", phrase, command=bool(cmd))
             elif m.kind == "wake_up":
                 self._fired.add(m.kind)

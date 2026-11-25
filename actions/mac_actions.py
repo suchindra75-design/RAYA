@@ -31,6 +31,10 @@ class NeedsInput(Exception):
     """Something only the person can settle (which of two contacts, a missing address)."""
 
 
+class ContactsUnavailable(NeedsInput):
+    """Contacts can't be read; callers with another way to find people (WhatsApp's chat list) use it."""
+
+
 @dataclass
 class Recipient:
     display: str        # "Ravi Kumar (+91 98450 12345)"
@@ -43,7 +47,7 @@ def _people(query: str):
     try:
         return contacts.search(query)
     except PermissionError as e:
-        raise NeedsInput(str(e))
+        raise ContactsUnavailable(str(e))
 
 
 def resolve_phone(to: str) -> Recipient:
@@ -98,6 +102,13 @@ def resolve_email(to: str) -> Recipient:
 
 # ── WhatsApp ──────────────────────────────────────────────────────────────────
 
+def _not_found(err, why) -> str:
+    """Chat-list fallback failed too: say both reasons."""
+    if isinstance(why, ContactsUnavailable):
+        return f"{err} Also, {str(why)[0].lower()}{str(why)[1:]}"
+    return str(err)
+
+
 def whatsapp_message(to: str, text: str, send: bool = True, player=None) -> str:
     from actions.mac import whatsapp as wa
     text = (text or "").strip()
@@ -106,14 +117,14 @@ def whatsapp_message(to: str, text: str, send: bool = True, player=None) -> str:
     try:
         r = resolve_phone(to)
         chat = wa.open_chat(r.value, text, expect_name=r.name)
-    except LookupError:
+    except (LookupError, ContactsUnavailable) as why:
         try:
             r = Recipient(to, to, "")
             chat = wa.open_chat_from_list(to)
             if not wa.set_draft(chat, text):
                 return f"I opened the chat with {chat.header} but couldn't put the message in the box."
         except wa.WhatsAppError as e:
-            return str(e)
+            return _not_found(e, why)
     except (NeedsInput, wa.WhatsAppError) as e:
         return str(e)
 
@@ -148,12 +159,12 @@ def whatsapp_call(to: str, video: bool = False, player=None) -> str:
     try:
         r = resolve_phone(to)
         chat = wa.open_chat(r.value, None, expect_name=r.name)
-    except LookupError:
+    except (LookupError, ContactsUnavailable) as why:
         try:
             r = Recipient(to, to, "")
             chat = wa.open_chat_from_list(to)
         except wa.WhatsAppError as e:
-            return str(e)
+            return _not_found(e, why)
     except (NeedsInput, wa.WhatsAppError) as e:
         return str(e)
     if wa.call_button(chat.win, video) is None:

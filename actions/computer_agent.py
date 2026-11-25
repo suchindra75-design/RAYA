@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 
@@ -216,11 +217,28 @@ class _State:
     done: list[str] = field(default_factory=list)
 
 
+_running: list = []                 # the agent currently working (at most one acts at a time)
+_running_lock = threading.Lock()
+
+
 class ComputerAgent:
     def __init__(self, player=None, log=print):
         self.player = player
         self.log = log
         self.st = _State()
+        self.replaced = False           # a newer computer_task took over: take no further steps
+
+    def __enter__(self):
+        with _running_lock:
+            for old in _running:
+                old.replaced = True
+            _running[:] = [self]
+        return self
+
+    def __exit__(self, *exc):
+        with _running_lock:
+            if self in _running:
+                _running.remove(self)
 
     # ── observation ──────────────────────────────────────────────────────────
     def _target_app(self):
@@ -432,12 +450,17 @@ class ComputerAgent:
         t0 = time.monotonic()
         for step in range(MAX_STEPS):
             if time.monotonic() - t0 > MAX_SECONDS:
-                break
+                return _report(False, "I ran out of time before the task was done (the model was slow or busy).",
+                               self.st.done)
+            if self.replaced:
+                return _report(False, "A newer request took over, so I stopped this one.", self.st.done)
             _drop_old_images(contents, keep=2)
             try:
                 resp = _generate(client, contents, config, self.log)
             except Exception as e:
                 return _report(False, f"I couldn't reach the model to keep working ({str(e)[:80]}).", self.st.done)
+            if self.replaced:
+                return _report(False, "A newer request took over, so I stopped this one.", self.st.done)
             cand = resp.candidates[0] if resp.candidates else None
             if cand is None or cand.content is None or not cand.content.parts:
                 return _report(False, "The model gave no next step, so I stopped.", self.st.done)
@@ -526,6 +549,7 @@ def computer_task(parameters: dict, player=None, speak=None) -> str:
         log("[Agent] Screen Recording is off: working from window text only.")
     agent = ComputerAgent(player, log=lambda m: (print(m), log(m) if log is not print else None))
     try:
-        return agent.run(goal, r["kits"])
+        with agent:
+            return agent.run(goal, r["kits"])
     except Exception as e:
         return f"Not finished: the computer agent stopped with an error ({str(e)[:120]}). No further steps were taken."

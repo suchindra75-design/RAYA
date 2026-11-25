@@ -174,6 +174,38 @@ class HelperTests(unittest.TestCase):
         self.assertFalse(header_matches("Navi", "Ravi", ""))
         self.assertFalse(header_matches("", "Ravi", "1"))
 
+    def test_chat_list_matching(self):
+        from actions.mac.whatsapp import list_matches as L
+        rows = [("Lallu", 1), ("Mom", 2), ("Ravi Kumar", 3), ("Ravi Teja", 4)]
+        self.assertEqual(L("Lallu", rows), [("Lallu", 1)])
+        self.assertEqual(L("Lallu you is myself", rows), [("Lallu", 1)], "mis-heard tail ignored")
+        self.assertEqual(L("Ravi Kumar", rows), [("Ravi Kumar", 3)])
+        self.assertEqual(len(L("Ravi", rows)), 2, "ambiguous: caller asks which")
+        self.assertEqual(L("Raj", rows), [])
+        self.assertEqual(L("", rows), [])
+
+    def test_contacts_app_output_parsing(self):
+        from actions.mac.contacts import _parse_people
+        out = ("Lallu Kumar\x1fLallu\x1fmissing value\x1fmobile=+91 98450 12345\x1e_$!<Home>!$_=080 1234\x1e"
+               "\x1fhome=l@example.com\x1e\n"
+               "Acme\x1fmissing value\x1fAcme\x1f\x1f\n")
+        ps = _parse_people(out)
+        self.assertEqual([p.name for p in ps], ["Lallu Kumar", "Acme"])
+        self.assertEqual(ps[0].nickname, "Lallu")
+        self.assertEqual(ps[0].phones, [("mobile", "+91 98450 12345"), ("Home", "080 1234")])
+        self.assertEqual(ps[0].best_email(), "l@example.com")
+        self.assertEqual(ps[1].organization, "Acme")
+        self.assertEqual(ps[1].phones, [])
+
+    def test_newer_agent_replaces_older(self):
+        from actions.computer_agent import ComputerAgent
+        a, b = ComputerAgent(log=lambda m: None), ComputerAgent(log=lambda m: None)
+        with a:
+            self.assertFalse(a.replaced)
+            with b:
+                self.assertTrue(a.replaced, "the older agent stops before its next step")
+                self.assertFalse(b.replaced)
+
     def test_router_keywords(self):
         from actions.computer_agent import route
         self.assertEqual(route("type hello world", use_llm=False)["route"], "dictate")
