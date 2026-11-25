@@ -2436,7 +2436,7 @@ class MainWindow(QMainWindow):
     _WAKE_LOOK = {
         "asleep": ("Asleep · say “okay Raya”", "neutral",
                    "Only the on-device wake-word detector hears the mic; nothing is sent until you say "
-                   "“okay Raya”, “hey buddy” or start with “Raya …”. Click to wake Raya."),
+                   "“okay Raya”, “hey buddy” or start with “Raya …”. Click, or double-tap Right Option, to wake Raya."),
         "awake": ("Awake", "live", "Listening for your command; sleeps again after a short quiet spell. "
                   "Click to put Raya to sleep now."),
         "listen_all": ("Listening to everything", "warn",

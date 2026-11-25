@@ -2276,6 +2276,14 @@ def main():
     ui.migrate_legacy_shortcut()
     live: dict = {}
 
+    # Double-tap Right Option wakes Raya (or puts it to sleep) from any app.
+    if _platform.system() == "Darwin":
+        try:
+            from actions.mac.hotkey import install as _install_hotkey
+            _install_hotkey(lambda: live.get("raya") and live["raya"]._toggle_wake())
+        except Exception as e:
+            print(f"[Hotkey] not available: {e}")
+
     def runner():
         ui.wait_for_api_key()
         raya = RayaLive(ui)

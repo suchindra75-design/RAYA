@@ -2,7 +2,7 @@
 audio/wake.py — Raya sleeps until it hears its name or a wake phrase.
 
     asleep        the mic is open ONLY for a small on-device speech recognizer
-                  (sherpa-onnx streaming zipformer, English). Nothing is sent to
+                  (Whisper tiny.en through faster-whisper). Nothing is sent to
                   Gemini or anywhere else and nothing is written to disk. The
                   last few seconds live in a memory ring buffer so the words
                   spoken right after the name aren't lost; older audio is
@@ -19,6 +19,9 @@ audio/wake.py — Raya sleeps until it hears its name or a wake phrase.
 A transcript only leaves this module as a WakeEvent naming what was heard; it is
 never logged in full or stored.
 
+Only the first few seconds of each stretch of speech are transcribed (the name
+has to come first), which keeps CPU low even with a TV talking all evening.
+
 Threads: feed() runs on the audio DSP thread and never blocks. Recognition runs
 on one worker thread. Callbacks run on that worker thread.
 """
@@ -26,14 +29,11 @@ on one worker thread. Callbacks run on that worker thread.
 from __future__ import annotations
 
 import collections
-import hashlib
 import os
 import queue
 import re
-import tarfile
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -43,64 +43,25 @@ RATE = 16000
 FRAME_MS = 10
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-MODEL_DIR = BASE_DIR / "models" / "asr-streaming-zipformer-en-20M"
-ARCHIVE = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
-MODEL_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + ARCHIVE + ".tar.bz2"
-MODEL_SHA256 = "9c559283e8498d3fe95913c79ca1cb454bb26281ac2b102b41306c7d752765d9"
-MODEL_MB = 128          # download size; ~45 MB is kept
-_FILES = {
-    "encoder": "encoder-epoch-99-avg-1.int8.onnx",
-    "decoder": "decoder-epoch-99-avg-1.int8.onnx",
-    "joiner": "joiner-epoch-99-avg-1.int8.onnx",
-    "tokens": "tokens.txt",
-}
+MODEL_NAME = "tiny.en"                       # Systran/faster-whisper-tiny.en on Hugging Face
+MODEL_DIR = BASE_DIR / "models" / "whisper-tiny.en"
+MODEL_MB = 75
 
 STATES = ("asleep", "awake", "listen_all")
 _DEBUG = bool(os.environ.get("RAYA_WAKE_DEBUG"))
 
 
 def model_present() -> bool:
-    return all((MODEL_DIR / f).exists() for f in _FILES.values())
+    return (MODEL_DIR / "model.bin").exists() and (MODEL_DIR / "config.json").exists()
 
 
 def download_model(progress=None) -> None:
-    """Fetch the recognizer (~128 MB archive), check its SHA-256 and keep only
-    the four files it needs (~45 MB). Blocking."""
+    """Fetch the Whisper tiny.en model (~75 MB, once) into models/. Blocking."""
+    from faster_whisper.utils import download_model as _dl
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = MODEL_DIR / "download.part"
-    h = hashlib.sha256()
-    with urllib.request.urlopen(MODEL_URL, timeout=60) as r, open(tmp, "wb") as f:
-        total, got = int(r.headers.get("Content-Length") or 0), 0
-        while True:
-            chunk = r.read(1 << 16)
-            if not chunk:
-                break
-            f.write(chunk); h.update(chunk); got += len(chunk)
-            if progress and total:
-                progress(got / total)
-    if h.hexdigest() != MODEL_SHA256:
-        tmp.unlink(missing_ok=True)
-        raise RuntimeError("The wake-word model failed its checksum and was discarded.")
-    install_from_archive(tmp)
-    tmp.unlink(missing_ok=True)
-
-
-def install_from_archive(path: Path) -> None:
-    wanted = {f"{ARCHIVE}/{name}": name for name in _FILES.values()}
-    MODEL_DIR.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(path, "r:bz2") as tar:
-        for m in tar.getmembers():
-            if m.name in wanted and m.isfile():           # exact names only: no path tricks
-                src = tar.extractfile(m)
-                if src is None:
-                    continue
-                out = MODEL_DIR / wanted[m.name]
-                part = out.with_name(out.name + ".part")
-                with open(part, "wb") as dst:
-                    dst.write(src.read())
-                os.replace(part, out)
+    _dl(MODEL_NAME, output_dir=str(MODEL_DIR))
     if not model_present():
-        raise RuntimeError("The wake-word model archive was missing files.")
+        raise RuntimeError("The wake-word model download was incomplete.")
 
 
 # ── matching the transcript ───────────────────────────────────────────────────
@@ -215,11 +176,12 @@ class WakeEvent:
 class WakeController:
     """On-device wake detection plus the asleep / awake / listen_all state."""
 
-    PREROLL_S = 3.0          # audio kept from before the name was recognised
+    PREROLL_S = 6.0          # audio kept from before the name was recognised
     MAX_BUFFER_S = 15.0      # cap while Gemini is still connecting
+    WINDOW_S = 3.0           # transcribe at most this much of each utterance (the name comes first)
+    END_SILENCE_S = 0.5      # an utterance ends after this much non-speech
 
-    def __init__(self, on_event, awake_s: float = 30.0):
-        import sherpa_onnx
+    def __init__(self, on_event, awake_s: float = 30.0, model=None):
         self.on_event = on_event
         self.awake_s = awake_s
         self.state = "asleep"
@@ -227,26 +189,21 @@ class WakeController:
         self._lock = threading.Lock()
         self._ring: collections.deque = collections.deque(maxlen=int(self.PREROLL_S * 1000 / FRAME_MS))
         self._held: list | None = None           # frames since waking, until Gemini is ready
-        self._q: queue.Queue = queue.Queue(maxsize=1000)
+        self._q: queue.Queue = queue.Queue(maxsize=1500)
         self._stop = threading.Event()
         self._fired: set[str] = set()            # kinds already acted on in this utterance
-        self._rec = sherpa_onnx.OnlineRecognizer.from_transducer(
-            tokens=str(MODEL_DIR / _FILES["tokens"]), encoder=str(MODEL_DIR / _FILES["encoder"]),
-            decoder=str(MODEL_DIR / _FILES["decoder"]), joiner=str(MODEL_DIR / _FILES["joiner"]),
-            num_threads=1, sample_rate=RATE, feature_dim=80, decoding_method="greedy_search")
-        self._stream = self._rec.create_stream()
-        self._audio_t = 0.0
-        self._last_change = 0.0
-        self._full_len = 0
-        self._utt_start = 0
-        self._recent: collections.deque = collections.deque(maxlen=15)   # ~1.5 s of 100 ms chunks
+        self._continued = False                  # the utterance went on past the window
+        if model is None:
+            from faster_whisper import WhisperModel
+            model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8", cpu_threads=2)
+        self._model = model
         self._worker = threading.Thread(target=self._run, name="wake-asr", daemon=True)
         self._worker.start()
 
     # ── audio thread ─────────────────────────────────────────────────────────
     def feed(self, frame: np.ndarray, speech: bool, listen: bool = True) -> None:
         """Every processed 10 ms mic frame (int16). `listen=False` while Raya's
-        own voice is playing, so it can't wake itself."""
+        own voice is playing (or the mic is muted), so it can't wake itself."""
         with self._lock:
             if self._held is not None:
                 self._held.append((frame, speech))
@@ -256,8 +213,7 @@ class WakeController:
             else:
                 self._ring.append((frame, speech))
         try:
-            # Raya's own voice is replaced by silence so the recognizer's timing stays continuous.
-            self._q.put_nowait(frame if listen else np.zeros_like(frame))
+            self._q.put_nowait((frame, speech) if listen else (None, False))
         except queue.Full:
             pass
 
@@ -311,61 +267,60 @@ class WakeController:
 
     # ── worker ───────────────────────────────────────────────────────────────
     def _run(self) -> None:
-        batch: list[np.ndarray] = []
+        pre: collections.deque = collections.deque(maxlen=30)     # 300 ms before speech starts
+        buf: list[np.ndarray] = []
+        in_utt, windowed, silence = False, False, 0
+        window = int(self.WINDOW_S * 1000 / FRAME_MS)
+        end = int(self.END_SILENCE_S * 1000 / FRAME_MS)
         while not self._stop.is_set():
             try:
-                f = self._q.get(timeout=0.5)
+                frame, speech = self._q.get(timeout=0.5)
             except queue.Empty:
                 continue
-            batch.append(f)
-            if len(batch) < 10:                        # decode every 100 ms
+            if frame is None:                      # not listening (Raya talking / muted)
+                in_utt, windowed, buf = False, False, []
+                pre.clear()
                 continue
-            x = np.concatenate(batch).astype(np.float32) / 32768.0
-            batch = []
-            try:
-                self.process(x)
-            except Exception as e:
-                print(f"[Wake] recognizer failed: {e}")
-                time.sleep(1)
+            if not in_utt:
+                pre.append(frame)
+                if speech:
+                    in_utt, windowed, silence = True, False, 0
+                    buf = list(pre)
+                continue
+            silence = 0 if speech else silence + 1
+            if not windowed:
+                buf.append(frame)
+                if len(buf) >= window:
+                    windowed = True
+                    self._transcribe(buf, continued=True)
+                    buf = []
+            if silence >= end:
+                if not windowed and buf:
+                    self._transcribe(buf, continued=False)
+                in_utt, windowed, buf = False, False, []
+                pre.clear()
 
-    # The stream is never reset at pauses: a reset makes the recognizer lose
-    # the first ~0.6 s of the next sentence, which is exactly where the name
-    # is. Sentences are split by pauses in the transcript instead.
-    PAUSE_S = 0.8
-    MAX_TEXT = 3000
+    def _transcribe(self, frames: list[np.ndarray], continued: bool) -> None:
+        x = np.concatenate(frames).astype(np.float32) / 32768.0
+        try:
+            segs, _ = self._model.transcribe(x, language="en", beam_size=1, without_timestamps=True,
+                                             condition_on_previous_text=False, vad_filter=False)
+            text = " ".join(s.text for s in segs)
+        except Exception as e:
+            print(f"[Wake] recognizer failed: {e}")
+            return
+        self.process_text(text, continued)
 
-    def process(self, x: np.ndarray) -> None:
-        """Recognise a chunk of float audio and act on it (also used by tests)."""
-        self._audio_t += len(x) / RATE
-        self._recent.append(x)
-        self._stream.accept_waveform(RATE, x)
-        while self._rec.is_ready(self._stream):
-            self._rec.decode_stream(self._stream)
-        full = self._rec.get_result(self._stream)
-        if len(full) != self._full_len:
-            self._full_len = len(full)
-            self._last_change = self._audio_t
-        utt = full[self._utt_start:].strip()
-        final = bool(utt) and self._audio_t - self._last_change >= self.PAUSE_S
-        if utt:
-            self._check(utt, final)
-        if final and _DEBUG:
+    def process_text(self, text: str, continued: bool = False) -> None:
+        """Act on one utterance's transcript (also used by tests)."""
+        norm = re.sub(r"\s+", " ", re.sub(r"[^A-Z' ]", " ", text.upper())).strip()
+        if _DEBUG and norm:
             # Opt-in (RAYA_WAKE_DEBUG=1), local stdout only: for tuning to a voice.
-            print(f"[WakeDbg] heard {utt!r} → {[m.kind for m in match(utt)]} while {self.state}")
-        if final:
-            self._utt_start = len(full)
-            self._fired.clear()
-            if len(full) > self.MAX_TEXT:
-                self._restart_stream()
-
-    def _restart_stream(self) -> None:
-        """Start a fresh stream (bounded memory), warmed up with recent audio."""
-        self._stream = self._rec.create_stream()
-        warm = np.concatenate(list(self._recent)) if self._recent else np.zeros(RATE, np.float32)
-        self._stream.accept_waveform(RATE, warm)
-        while self._rec.is_ready(self._stream):
-            self._rec.decode_stream(self._stream)
-        self._full_len = self._utt_start = len(self._rec.get_result(self._stream))
+            print(f"[WakeDbg] heard {norm!r} → {[m.kind for m in match(norm)]} while {self.state}")
+        self._fired.clear()
+        self._continued = continued
+        if norm:
+            self._check(norm, final=True)
 
     def _check(self, text: str, final: bool) -> None:
         """Act on a partial or final transcript of the current utterance."""
@@ -382,7 +337,7 @@ class WakeController:
                     continue
                 # Wake on the end of the utterance, or as soon as a couple of
                 # command words follow; audio keeps buffering meanwhile.
-                cmd = command_words(m.after)
+                cmd = command_words(m.after) or ("…" if self._continued else "")
                 if not final and len(cmd.split()) < 2:
                     continue
                 self._fired.add(m.kind)

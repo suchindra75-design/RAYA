@@ -33,6 +33,7 @@ _CORE: list[tuple[str, str]] = [
     ("send2trash",         "send2trash"),
     ("pptx",               "python-pptx"),
     ("youtube_transcript_api", "youtube-transcript-api"),
+    ("faster_whisper",     "faster-whisper==1.2.1"),       # on-device wake words
 ]
 
 # Windows-only (pywinauto, pycaw, win10toast, comtypes)

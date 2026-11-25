@@ -34,7 +34,8 @@ STATE_TEXT = {
     "speaking":   ("Speaking", ""),
     "muted":      ("Muted", "Microphone muted. Press F4 or the mic button to unmute."),
     "connecting": ("Connecting", "Connecting to Gemini…"),
-    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”. Nothing leaves this Mac until then."),
+    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”, or double-tap Right Option. "
+                             "Nothing leaves this Mac until then."),
     "error":      ("Something's wrong", ""),
 }
 

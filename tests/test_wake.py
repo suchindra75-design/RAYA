@@ -77,6 +77,7 @@ class _Ctl(wake.WakeController):
         self._ring = collections.deque(maxlen=300)
         self._held = None
         self._fired = set()
+        self._continued = False
         import queue
         self._q = queue.Queue(maxsize=10)
 
@@ -131,8 +132,67 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(c.take_held(), [])
         self.assertEqual(len(c._ring), 0)
 
-    def test_tokenless_model_is_reported(self):
+    def test_model_presence_is_reported(self):
         self.assertIsInstance(wake.model_present(), bool)
+
+    def test_long_utterance_counts_as_command(self):
+        c = _Ctl()
+        c.process_text(" Raya,", continued=True)      # only the first 3 s were transcribed
+        self.assertTrue(c.events[0].command, "speech went on after the name: a command, not a briefing")
+
+
+class SegmenterTests(unittest.TestCase):
+    """The worker transcribes only the start of each stretch of speech."""
+
+    def test_transcribes_first_window_once(self):
+        import threading
+        import time
+
+        calls = []
+
+        class FakeModel:
+            def transcribe(self, x, **kw):
+                calls.append(len(x) / 16000)
+                return iter([type("S", (), {"text": " hello there"})()]), None
+
+        c = wake.WakeController(lambda e: None, model=FakeModel())
+        try:
+            f = np.full(160, 500, np.int16)
+            for _ in range(600):                  # 6 s of speech
+                c.feed(f, True)
+            for _ in range(80):                   # 0.8 s of silence ends it
+                c.feed(np.zeros(160, np.int16), False)
+            for _ in range(120):                  # a short 1.2 s utterance
+                c.feed(f, True)
+            for _ in range(80):
+                c.feed(np.zeros(160, np.int16), False)
+            end = time.monotonic() + 5
+            while len(calls) < 2 and time.monotonic() < end:
+                time.sleep(0.05)
+        finally:
+            c.close()
+        self.assertEqual(len(calls), 2, calls)
+        self.assertAlmostEqual(calls[0], 3.0, delta=0.35)     # the window, not all 6 s
+        self.assertLess(calls[1], 2.0)
+
+
+class HotkeyTests(unittest.TestCase):
+    def test_double_tap_right_option(self):
+        from actions.mac.hotkey import DoubleTap, RIGHT_OPTION
+        hits = []
+        t = DoubleTap(lambda: hits.append(1))
+        t.key(RIGHT_OPTION, True, 0.0); t.key(RIGHT_OPTION, False, 0.1)
+        self.assertTrue(t.key(RIGHT_OPTION, True, 0.3))
+        self.assertEqual(hits, [1])
+        t.key(RIGHT_OPTION, False, 0.35)
+        t.key(RIGHT_OPTION, True, 2.0); t.key(RIGHT_OPTION, False, 2.1)
+        self.assertFalse(t.key(RIGHT_OPTION, True, 2.9), "too slow")
+        t.key(RIGHT_OPTION, False, 3.0)
+        t.key(56, True, 3.1)                       # shift in between: not a double tap
+        t.key(RIGHT_OPTION, True, 3.2); t.key(RIGHT_OPTION, False, 3.25)
+        t.key(56, True, 3.3); t.key(56, False, 3.35)
+        self.assertFalse(t.key(RIGHT_OPTION, True, 3.4))
+        self.assertEqual(hits, [1])
 
 
 if __name__ == "__main__":
