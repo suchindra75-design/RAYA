@@ -600,7 +600,9 @@ class AudioEngine:
         wake = self.wake
         if wake is not None:
             try:
-                wake.feed(out, speech, listen=not (playing or recently))
+                # Muted (or the phone is talking, or voice setup is running): the
+                # wake detector doesn't hear the mic either.
+                wake.feed(out, speech, listen=not (playing or recently) and self.should_send())
             except Exception as e:
                 print(f"[Audio] wake detector failed: {e}")
             if not wake.open:

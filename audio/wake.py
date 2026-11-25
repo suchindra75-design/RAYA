@@ -56,6 +56,7 @@ _FILES = {
 }
 
 STATES = ("asleep", "awake", "listen_all")
+_DEBUG = bool(os.environ.get("RAYA_WAKE_DEBUG"))
 
 
 def model_present() -> bool:
@@ -114,10 +115,11 @@ _NOT_NAME = {"RYAN", "RAIN", "RAN", "RAY", "RAW", "REAR", "REAL", "RIOT", "RAILW
              "ERA", "ROW", "RAID", "RAISE", "RAYS", "NEAR", "IDEA", "MARIA", "IRA", "ARIA", "HERE", "HEAR"}
 _NAME_KEYS = {"RAIA", "RIA", "RAA", "RAIAR", "RAIER", "RAIL", "NIA", "RA", "RAI"}
 # "okay Raya" run together: O KAYAH, A CAIAH, A CAYRA → K/C + this key
-_OKAY_MERGED = {"AIA", "AIRA", "AIAR"}
+_OKAY_MERGED = {"AIA", "AIRA", "AIAR", "ADIA", "ARIA", "ADIAR", "ADIA"}
 _WAKE_UP = re.compile(r"\b(WAKE|WIG|WAG|WEAK|WEEK|QUICK|WALK)\s?UP")
 _STOP = re.compile(r"\b(STOP|STOPPED|STOB|STOCK)\s+LISTEN|\bGO\s?TO\s+SLEEP|\bGOTE\s+TO\s+SLEEP|\bASLEEP\b")
 _LISTEN_ALL = re.compile(r"\bLISTEN(ED|S)?\s+(TO|THROUGH)\s+EVERYTHING|\bTO\s+EVERYTHING\b")
+_BUDDY_WORDS = {"HAYBODY", "HEYBODY", "HEREBODY", "HEYBUDDY", "HAYBUDDY", "HEBUDDY", "HEBODY"}
 _BUDDY = re.compile(r"^(?:(HEY|HAY|HE|A|HERE)\s?)?(BUDDY|BODY)$|^(HEY|HAY|HERE)(BUDDY|BODY)$")
 
 
@@ -183,6 +185,14 @@ def match(text: str) -> list[Match]:
     if _WAKE_UP.match(t) and any(is_name(w) or w in ("ROYAL", "RAYAL") or (w.endswith("RIA") and len(w) <= 6)
                                  for w in words[1:4]):
         return [Match("name", ""), Match("wake_up", "")]
+    # "Wake up Raya" with the name lost: a bare "wake up" said on its own (as
+    # heard from the user's own voice). Gemini stays silent if it wasn't meant.
+    if _WAKE_UP.fullmatch(t):
+        return [Match("name", ""), Match("wake_up", "")]
+    # "hey buddy" run together (HAYBODY, HEYBODY, HEREBODY) is specific enough to
+    # count anywhere in a short utterance; "BUDDY"/"BODY" alone only on its own.
+    if len(words) <= 8 and any(w in _BUDDY_WORDS for w in words):
+        return [Match("buddy", "")]
     if len(words) <= 2 and _BUDDY.search(t):
         return [Match("buddy", "")]
     return out
@@ -339,6 +349,9 @@ class WakeController:
         final = bool(utt) and self._audio_t - self._last_change >= self.PAUSE_S
         if utt:
             self._check(utt, final)
+        if final and _DEBUG:
+            # Opt-in (RAYA_WAKE_DEBUG=1), local stdout only: for tuning to a voice.
+            print(f"[WakeDbg] heard {utt!r} → {[m.kind for m in match(utt)]} while {self.state}")
         if final:
             self._utt_start = len(full)
             self._fired.clear()

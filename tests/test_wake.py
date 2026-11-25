@@ -26,7 +26,8 @@ class MatcherTests(unittest.TestCase):
     def test_name_with_command(self):
         for t in ("RIAH OPEN CROME AND CHECK MY MAIL", "RYA OPEN CROOM AND CHECK MY MAIL", "O K RAYA OPEN WAX UP",
                   "HAYRA WHAT'S ON MY CALENDAR", "O KAYAH OPEN WAZAPPIN MESSAGE MA", "A CAYRA OPEN WHAT'S APPEN",
-                  "RAIL OPEN CROWN AND CHECKED MY MAIL", "NIA LISTEN TO EVERYTHING"):
+                  "RAIL OPEN CROWN AND CHECKED MY MAIL", "NIA LISTEN TO EVERYTHING",
+                  "O KADIA", "RIAH"):       # the last two: the user's own voice
             self.assertIn("name", kinds(t), t)
         m = wake.match("RIAH OPEN CROME AND CHECK MY MAIL")[0]
         self.assertEqual(wake.command_words(m.after), "OPEN CROME AND CHECK MY MAIL")
@@ -34,6 +35,9 @@ class MatcherTests(unittest.TestCase):
     def test_wake_phrases(self):
         self.assertEqual(kinds("WAKE UP RIAH"), ["name", "wake_up"])
         self.assertEqual(kinds("WIG UP ROYAL"), ["name", "wake_up"])
+        self.assertEqual(kinds("WAKE UP"), ["name", "wake_up"])          # user's voice, name lost
+        self.assertEqual(kinds("OH GET ION MAKE UP HAYBODY"), ["buddy"])
+        self.assertEqual(kinds("WAKE UP YOUR MIND AND GO"), [])
         self.assertIn("wake_up", kinds("RAYA WAKE UP"))
         self.assertEqual(wake.command_words(wake.match("RAYA WAKE UP")[0].after), "")
         for t in ("HAYBODY", "HAY BODY", "HEREBODY", "HEY BUDDY"):
