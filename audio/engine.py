@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import collections
 import math
+import os
 import threading
 import time
 from dataclasses import asdict, dataclass, fields
@@ -138,6 +139,7 @@ class AudioEngine:
                         "spectrum": [0.0] * SPECTRUM_BANDS, "sending": False}
         self._reply_lat = collections.deque(maxlen=20)
         self._speech_end_t: float | None = None
+        self.last_speech_end: float | None = None            # monotonic end of the user's last speech sent
         self._was_playing = False
         self._mic_test: dict | None = None
         self.on_utterance = None                             # fn(np.ndarray int16) — finished user speech
@@ -149,6 +151,15 @@ class AudioEngine:
         self.round_trip_ms: float | None = None
         self._click: dict | None = None
         self._click_fire = False
+        # Test input (opt-in, for automated end-to-end tests): with RAYA_TEST_INPUT_DIR
+        # set, 16 kHz mono WAVs dropped into that folder replace the mic while they play.
+        self._inject: collections.deque = collections.deque()
+        self._inject_cur: np.ndarray | None = None
+        self.test_input_dir = os.environ.get("RAYA_TEST_INPUT_DIR") or None
+        # A test instance hears only the test input (never the room) and plays nothing aloud.
+        self._test_only = bool(self.test_input_dir)
+        if self.test_input_dir:
+            threading.Thread(target=self._watch_test_input, name="TestInput", daemon=True).start()
 
     # ── lifecycle ────────────────────────────────────────────────────────
 
@@ -411,8 +422,53 @@ class AudioEngine:
                 c["t_in"] = now
         if len(self._cap) == self._cap.maxlen:
             self.dropped_in_blocks += 1                # deque drops the oldest itself
-        self._cap.append(indata[:, 0].copy())
+        blk = indata[:, 0].copy()
+        if self._inject_cur is not None or self._inject:
+            blk = self._next_injected(len(blk))
+        elif self._test_only:
+            blk[:] = 0
+        self._cap.append(blk)
         self._wake.set()
+
+    def _next_injected(self, n: int) -> np.ndarray:
+        """n samples of test input (zero-padded at the end of the last file)."""
+        out = np.zeros(n, np.int16)
+        filled = 0
+        while filled < n:
+            cur = self._inject_cur
+            if cur is None or not len(cur):
+                if not self._inject:
+                    self._inject_cur = None
+                    break
+                cur = self._inject.popleft()
+            take = min(n - filled, len(cur))
+            out[filled:filled + take] = cur[:take]
+            self._inject_cur = cur[take:]
+            filled += take
+        return out
+
+    def _watch_test_input(self) -> None:
+        import glob
+        import wave
+        d = self.test_input_dir
+        os.makedirs(d, exist_ok=True)
+        print(f"[Audio] Test input on: WAVs in {d} replace the mic while they play")
+        while self._running or not self._worker:
+            for path in sorted(glob.glob(os.path.join(d, "*.wav"))):
+                try:
+                    with wave.open(path) as w:
+                        if w.getframerate() != IN_RATE or w.getnchannels() != 1 or w.getsampwidth() != 2:
+                            print(f"[Audio] test input skipped (needs 16 kHz mono int16): {path}")
+                        else:
+                            self._inject.append(np.frombuffer(w.readframes(w.getnframes()), np.int16).copy())
+                            print(f"[TestInput] playing {os.path.basename(path)}")
+                except Exception as e:
+                    print(f"[Audio] test input failed: {e}")
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            time.sleep(0.1)
 
     def _out_cb(self, outdata, frames, time_info, status) -> None:
         out = outdata[:, 0]
@@ -441,6 +497,8 @@ class AudioEngine:
         if self._play_samples == 0 and filled < frames:
             self._prebuffering = True
         self._ref.append(out.copy())                   # what the speaker actually played
+        if self._test_only:
+            out[:] = 0.0                               # test instance: silent
 
     # ── worker ───────────────────────────────────────────────────────────
 
@@ -587,6 +645,7 @@ class AudioEngine:
         # reply-latency bookkeeping: end of user speech → first Raya audio
         if sending and not speech and self._levels.get("speech"):
             self._speech_end_t = time.monotonic()
+            self.last_speech_end = self._speech_end_t - 0.2     # minus the VAD's 200 ms hangover
         if playing and not self._was_playing and self._speech_end_t:
             dt = time.monotonic() - self._speech_end_t
             if dt < 15:

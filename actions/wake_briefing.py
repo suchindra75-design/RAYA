@@ -173,23 +173,36 @@ def calendar_today() -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()][:4] if ok else []
 
 
-def build(user_name: str = "") -> str:
-    """The note Gemini turns into the spoken wake briefing."""
+def build(user_name: str = "", limit_s: float = 2.0) -> str:
+    """The note Gemini turns into the spoken wake briefing. The sources are read
+    in parallel; any not done within `limit_s` is left out (Calendar can take 3 s)."""
+    from concurrent.futures import ThreadPoolExecutor, wait
     now = datetime.now()
-    front, apps = running_apps()
+    pool = ThreadPoolExecutor(max_workers=5)
+    jobs = {name: pool.submit(fn) for name, fn in (("apps", running_apps), ("projects", projects),
+                                                   ("claude", claude_sessions), ("calendar", calendar_today),
+                                                   ("reminders", reminders))}
+    wait(list(jobs.values()), timeout=limit_s)
+    pool.shutdown(wait=False, cancel_futures=True)
+
+    def got(name, default):
+        f = jobs[name]
+        return f.result() if f.done() and not f.exception() else default
+
+    front, apps = got("apps", ("", []))
     lines = [f"Time: {now:%A %d %B, %I:%M %p}."]
     if front:
         lines.append(f"In front: {front}. Open apps: {', '.join(apps[:10])}.")
-    prj = projects()
+    prj = got("projects", [])
     if prj:
         lines.append("Recent projects: " + "; ".join(prj) + ".")
-    n = claude_sessions()
+    n = got("claude", 0)
     if n:
         lines.append(f"Claude Code sessions active in the last hour: {n}.")
-    cal = calendar_today()
+    cal = got("calendar", [])
     if cal:
         lines.append("Today's calendar: " + "; ".join(cal) + ".")
-    rem = reminders()
+    rem = got("reminders", [])
     if rem:
         lines.append("Upcoming Raya reminders: " + ", ".join(rem) + ".")
     who = f" ({user_name})" if user_name else ""

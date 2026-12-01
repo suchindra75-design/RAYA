@@ -201,6 +201,9 @@ def match(text: str) -> list[Match]:
         return [Match("buddy", "")]
     if len(words) <= 2 and _BUDDY.search(t):
         return [Match("buddy", "")]
+    # "hey buddy, how are you?" — the phrase at the start of a longer sentence
+    if len(words) >= 3 and words[0] in ("HEY", "HAY", "HI", "OKAY", "OK") and words[1] == "BUDDY":
+        return [Match("buddy", " ".join(words[2:]))]
     return out
 
 
@@ -212,7 +215,7 @@ def command_words(after: str) -> str:
 
 @dataclass
 class WakeEvent:
-    kind: str           # wake | name | listen_all | stop | typed
+    kind: str           # wake | name | listen_all | stop | typed | prewake
     phrase: str         # what kind of phrase, e.g. "Raya" (never the full transcript)
     at: float           # monotonic time of detection
     command: bool = False   # did words follow the name (a command, so no briefing)?
@@ -224,6 +227,7 @@ class WakeController:
     PREROLL_S = 6.0          # audio kept from before the name was recognised
     MAX_BUFFER_S = 15.0      # cap while Gemini is still connecting
     WINDOW_S = 3.0           # transcribe at most this much of each utterance (the name comes first)
+    EARLY_S = (1.2,)         # also peek at the utterance so far (while asleep), to start connecting early
     END_SILENCE_S = 0.5      # an utterance ends after this much non-speech
     MIN_SPEECH_S = 0.45      # shorter bursts (a cough, a word from the TV) aren't transcribed
 
@@ -235,14 +239,19 @@ class WakeController:
         self._lock = threading.Lock()
         self._ring: collections.deque = collections.deque(maxlen=int(self.PREROLL_S * 1000 / FRAME_MS))
         self._held: list | None = None           # frames since waking, until Gemini is ready
+        self._fed = 0                            # frames fed so far (index of the next one)
+        self._utt_start: int | None = None       # index of the first frame of the current utterance
+        self._wake_mark = 0                      # held frames that came before the wake itself
         self._q: queue.Queue = queue.Queue(maxsize=1500)
         self._stop = threading.Event()
         self._fired: set[str] = set()            # kinds already acted on in this utterance
         self._continued = False                  # the utterance went on past the window
+        self._prewoke = False                    # a prewake was sent for this utterance
         if model is None:
             from faster_whisper import WhisperModel
-            # One thread: each call is a fixed 30 s window, so threads only make it burstier.
-            model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8", cpu_threads=1)
+            # Four threads: a check takes ~0.4 s instead of ~0.8 s on one (Intel i7), and
+            # every 0.1 s here is a 0.1 s longer wait before Raya answers.
+            model = WhisperModel(str(MODEL_DIR), device="cpu", compute_type="int8", cpu_threads=4)
         self._model = model
         self._worker = threading.Thread(target=self._run, name="wake-asr", daemon=True)
         self._worker.start()
@@ -252,15 +261,19 @@ class WakeController:
         """Every processed 10 ms mic frame (int16). `listen=False` while Raya's
         own voice is playing (or the mic is muted), so it can't wake itself."""
         with self._lock:
+            idx = self._fed
+            self._fed += 1
             if self._held is not None:
                 self._held.append((frame, speech))
                 cap = int(self.MAX_BUFFER_S * 1000 / FRAME_MS)
                 if len(self._held) > cap:
-                    del self._held[: len(self._held) - cap]
+                    cut = len(self._held) - cap
+                    del self._held[:cut]
+                    self._wake_mark = max(0, self._wake_mark - cut)
             else:
                 self._ring.append((frame, speech))
         try:
-            self._q.put_nowait((frame, speech) if listen else (None, False))
+            self._q.put_nowait((frame, speech, idx) if listen else (None, False, idx))
         except queue.Full:
             pass
 
@@ -275,16 +288,44 @@ class WakeController:
             held, self._held = self._held, None
         return held or []
 
-    def drop_held(self) -> None:
+    def drop_held(self, before_wake_only: bool = False) -> None:
+        """Forget the buffered audio — or only what came before the wake (the wake
+        phrase itself), keeping anything said after it."""
         with self._lock:
-            self._held = None
+            if before_wake_only and self._held is not None:
+                del self._held[: self._wake_mark]
+                self._wake_mark = 0
+            else:
+                self._held = None
+
+    def hold(self) -> None:
+        """Awake but the session dropped: buffer the mic again until it's back."""
+        with self._lock:
+            if self._held is None and self.state != "asleep":
+                self._held = []
+                self._wake_mark = 0
+
+    def speech_after_wake(self) -> bool:
+        """Did the user go on talking after the wake phrase (while Gemini was connecting)?"""
+        with self._lock:
+            return bool(self._held) and any(sp for _, sp in self._held[self._wake_mark:])
 
     # ── state changes (any thread) ───────────────────────────────────────────
     def _go_awake(self, state: str = "awake") -> bool:
         with self._lock:
             was = self.state
             if was == "asleep":
-                self._held = list(self._ring)
+                # Replay only the sentence that woke Raya (from just before it began),
+                # not the room talk of the seconds before.
+                ring = list(self._ring)
+                start = self._utt_start
+                if start is not None:
+                    first = self._fed - len(ring)                # index of ring[0]
+                    skip = start - int(0.4 * 1000 / FRAME_MS) - first
+                    if 0 < skip < len(ring):
+                        ring = ring[skip:]
+                self._held = ring
+                self._wake_mark = len(ring)
                 self._ring.clear()
             if state == "listen_all" or was == "asleep":
                 self.state = state
@@ -321,9 +362,10 @@ class WakeController:
         end = int(self.END_SILENCE_S * 1000 / FRAME_MS)
         min_speech = int(self.MIN_SPEECH_S * 1000 / FRAME_MS)
         voiced = 0
+        early = [int(s * 1000 / FRAME_MS) for s in self.EARLY_S]
         while not self._stop.is_set():
             try:
-                frame, speech = self._q.get(timeout=0.5)
+                frame, speech, idx = self._q.get(timeout=0.5)
             except queue.Empty:
                 continue
             if frame is None:                      # not listening (Raya talking / muted)
@@ -335,11 +377,18 @@ class WakeController:
                 if speech:
                     in_utt, windowed, silence, voiced = True, False, 0, 1
                     buf = list(pre)
+                    self._utt_start = idx - len(pre) + 1
+                    self._prewoke = False
+                    peeks = list(early)
                 continue
             silence = 0 if speech else silence + 1
             voiced += 1 if speech else 0
             if not windowed:
                 buf.append(frame)
+                if peeks and len(buf) >= peeks[0] and self.state == "asleep":
+                    peeks.pop(0)
+                    if voiced >= min_speech:
+                        self._transcribe(buf, continued=True, partial=True)
                 if len(buf) >= window:
                     windowed = True
                     self._transcribe(buf, continued=True)
@@ -350,7 +399,7 @@ class WakeController:
                 in_utt, windowed, buf = False, False, []
                 pre.clear()
 
-    def _transcribe(self, frames: list[np.ndarray], continued: bool) -> None:
+    def _transcribe(self, frames: list[np.ndarray], continued: bool, partial: bool = False) -> None:
         x = np.concatenate(frames).astype(np.float32) / 32768.0
         try:
             segs, _ = self._model.transcribe(x, language="en", beam_size=1, without_timestamps=True,
@@ -359,19 +408,22 @@ class WakeController:
         except Exception as e:
             print(f"[Wake] recognizer failed: {e}")
             return
-        self.process_text(text, continued)
+        self.process_text(text, continued, partial=partial)
 
-    def process_text(self, text: str, continued: bool = False) -> None:
-        """Act on one utterance's transcript (also used by tests)."""
+    def process_text(self, text: str, continued: bool = False, partial: bool = False) -> None:
+        """Act on one utterance's transcript (also used by tests). `partial`: the
+        utterance is still going; only a prewake (or a clear command) may come of it."""
         norm = re.sub(r"\s+", " ", re.sub(r"[^A-Z' ]", " ", text.upper())).strip()
         if _DEBUG and norm:
             # Opt-in (RAYA_WAKE_DEBUG=1), local stdout only: for tuning to a voice.
-            print(f"[WakeDbg] heard {norm!r} → {[m.kind for m in match(norm)]} while {self.state}")
-        self._fired.clear()
+            print(f"[WakeDbg] {'peek' if partial else 'heard'} {norm!r} → {[m.kind for m in match(norm)]} "
+                  f"while {self.state}")
+        if not partial:
+            self._fired.clear()
         self._continued = continued
         self._heard = norm
         if norm:
-            self._check(norm, final=True)
+            self._check(norm, final=not partial)
 
     def _check(self, text: str, final: bool) -> None:
         """Act on a partial or final transcript of the current utterance."""
@@ -388,8 +440,13 @@ class WakeController:
                     continue
                 # Wake on the end of the utterance, or as soon as a couple of
                 # command words follow; audio keeps buffering meanwhile.
-                cmd = command_words(m.after) or ("…" if self._continued else "")
+                cmd = command_words(m.after) or ("…" if self._continued and final else "")
                 if not final and len(cmd.split()) < 2:
+                    # The name, but the sentence isn't finished: start connecting to
+                    # Gemini now (no audio is sent until the wake is confirmed).
+                    if not self._prewoke:
+                        self._prewoke = True
+                        self.on_event(WakeEvent("prewake", "Raya", now))
                     continue
                 self._fired.add(m.kind)
                 phrase = "hey buddy" if m.kind == "buddy" else "Raya"

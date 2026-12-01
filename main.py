@@ -164,7 +164,15 @@ def get_base_dir():
 BASE_DIR        = get_base_dir()
 API_CONFIG_PATH = BASE_DIR / "config" / "api_keys.json"
 PROMPT_PATH     = BASE_DIR / "core" / "prompt.txt"
-LIVE_MODEL          = "models/gemini-2.5-flash-native-audio-preview-12-2025"
+# Gemini Live models, best first. Gemini 3.8 Live hears Indian-accented English
+# as English (the 2.5 native-audio model often transcribed it as Telugu, Hindi or
+# Kannada and acted on the wrong words) and answers in about half the time.
+# "live_model" in config/api_keys.json overrides the first choice; a model the
+# key can't use is skipped for the rest of the run.
+LIVE_MODELS         = ["models/gemini-3.8-live",
+                       "models/gemini-3.1-flash-live-preview",
+                       "models/gemini-2.5-flash-native-audio-preview-12-2025"]
+LIVE_MODEL          = LIVE_MODELS[0]
 
 def _get_api_key() -> str:
     with open(API_CONFIG_PATH, "r", encoding="utf-8") as f:
@@ -182,6 +190,14 @@ def _load_system_prompt() -> str:
         )
 
 _CTRL_RE = re.compile(r"<ctrl\d+>", re.IGNORECASE)
+
+_PHRASES = ["okay Raya", "hey buddy", "WhatsApp", "Claude", "Safari", "Chrome", "Instagram", "Gmail",
+            "FaceTime", "Spotify", "YouTube", "Telugu", "Kannada", "Hyderabad", "Notes", "Calendar"]
+
+
+def _adaptation_phrases(asst_name: str) -> list[str]:
+    return list(dict.fromkeys([asst_name or "Raya", *_PHRASES]))
+
 
 def _clean_transcript(text: str) -> str:    
     text = _CTRL_RE.sub("", text)
@@ -702,6 +718,23 @@ def _tool_detail(name: str, args: dict) -> str:
     return ""
 
 
+def _build_briefing() -> str:
+    from actions.wake_briefing import build
+    try:
+        user = (json.loads(API_CONFIG_PATH.read_text(encoding="utf-8")).get("user_name") or "").strip()
+    except Exception:
+        user = ""
+    return build(user)
+
+
+def _error_text(e: BaseException) -> str:
+    """All the messages inside an exception (a TaskGroup wraps the real ones)."""
+    if isinstance(e, BaseExceptionGroup):
+        return " | ".join(_error_text(x) for x in e.exceptions)
+    return f"{type(e).__name__}: {e}"
+
+
+_RETRY_DELAYS = (0.3, 1.0, 2.0, 4.0, 8.0, 15.0, 30.0)   # seconds before each reconnect attempt
 KEEPALIVE_S = 30.0   # send a little silence after this long with nothing sent to Gemini
 
 
@@ -761,6 +794,64 @@ class RayaLive:
         self._sleeping = False                      # the session is closing to go to sleep
         self._sleep_after_reply = False
         self._last_activity = time.monotonic()
+        self._bad_models: set[str] = set()          # Live models this key can't use (skipped)
+        self._woke_at: float | None = None          # monotonic time of the wake that opened this session
+        self._reply_timed = True                    # this turn's reply latency was already logged
+        # Early connect: the wake detector heard the name mid-sentence ("prewake"), so
+        # a session is opened while still asleep; no audio flows until the wake is
+        # confirmed, and it closes again if no wake follows within PREWARM_S.
+        self._prewarm = False                       # connect now, before the wake is confirmed
+        self._prewarm_session = False               # the current session was opened early and is still asleep
+        self._quiet_close = False                   # close without the "asleep" message (prewarm unused)
+
+    def _live_model(self) -> str:
+        """The Live model to connect to: config's "live_model", else the best that works."""
+        try:
+            pref = (json.loads(API_CONFIG_PATH.read_text(encoding="utf-8")).get("live_model") or "").strip()
+        except Exception:
+            pref = ""
+        if pref and not pref.startswith("models/"):
+            pref = "models/" + pref
+        for m in ([pref] if pref else []) + LIVE_MODELS:
+            if m not in self._bad_models:
+                return m
+        return LIVE_MODELS[-1]
+
+    async def _warm_up(self) -> None:
+        """Before the first wake: check the Live model is there (else pick the next
+        one) and open one bare connection, so the first real connect isn't slowed
+        by cold imports, DNS and TLS (2.6 s → about 1 s). Sends no prompt or audio."""
+        try:
+            client = genai.Client(api_key=_get_api_key(), http_options={"api_version": "v1beta"})
+            for _ in range(len(LIVE_MODELS)):
+                m = self._live_model()
+                try:
+                    await asyncio.wait_for(client.aio.models.get(model=m), 20)
+                except asyncio.TimeoutError:
+                    return
+                except Exception as e:
+                    if "404" in str(e) or "not found" in str(e).lower():
+                        self._bad_models.add(m)
+                        print(f"[Raya] {m} isn't available to this key — using the next Live model.")
+                        continue
+                    return
+                if self.session is None:
+                    async with client.aio.live.connect(model=m, config={"response_modalities": ["AUDIO"]}):
+                        pass
+                print(f"[Raya] Ready: {m.split('/')[-1]}")
+                return
+        except Exception as e:
+            print(f"[Raya] warm-up skipped: {e}")
+
+    def _log_latency(self, what: str) -> None:
+        """Local log only: how long after the user stopped talking `what` happened."""
+        a = self.audio
+        end = getattr(a, "last_speech_end", None) if a else None
+        if end is None:
+            return
+        dt = time.monotonic() - end
+        if 0 <= dt < 30:
+            print(f"[Lat] {what} {dt:.2f}s after you stopped talking")
 
     def _make_remote_key(self):
         """Called from Qt main thread when user presses Remote Control."""
@@ -805,7 +896,7 @@ class RayaLive:
             return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
-                turns=types.Content(parts=[types.Part(text=text)]),
+                turns=types.Content(role="user", parts=[types.Part(text=text)]),
                 turn_complete=True
             ),
             self._loop
@@ -837,7 +928,7 @@ class RayaLive:
             return
         asyncio.run_coroutine_threadsafe(
             self.session.send_client_content(
-                turns=types.Content(parts=[types.Part(text=text)]),
+                turns=types.Content(role="user", parts=[types.Part(text=text)]),
                 turn_complete=True
             ),
             self._loop
@@ -875,8 +966,7 @@ class RayaLive:
         # Identity injection — overrides any hardcoded name in prompt.txt
         _addr = (f"ADDRESS: Always call the user '{_user_name}'."
                  if _user_name
-                 else "ADDRESS: When speaking Turkish → always say \"efendim\". "
-                      "When speaking English → say \"sir\". Never mix languages.")
+                 else "ADDRESS: Call the user \"sir\" (or how their memory says they like to be addressed).")
         identity_ctx = (
             f"[IDENTITY]\n"
             f"Your name is {self._asst_name}. "
@@ -913,7 +1003,9 @@ class RayaLive:
             **extra,
             response_modalities=["AUDIO"],
             output_audio_transcription={},
-            input_audio_transcription={},
+            # Bias the transcript toward words Raya hears a lot (app names, its own name).
+            input_audio_transcription=types.AudioTranscriptionConfig(
+                adaptation_phrases=_adaptation_phrases(self._asst_name)),
             system_instruction="\n".join(parts),
             tools=[{"function_declarations": TOOL_DECLARATIONS}],
             session_resumption=types.SessionResumptionConfig(),
@@ -1193,21 +1285,60 @@ class RayaLive:
             self._loop.call_soon_threadsafe(self._handle_wake_event, ev)
 
     def _handle_wake_event(self, ev) -> None:
+        if ev.kind == "prewake":
+            if (self.session is None and self.wake is not None and self.wake.state == "asleep"
+                    and not self._prewarm):
+                self._prewarm = True
+                print("[Raya] 🔌 Heard the name — connecting early (nothing is sent yet)")
+                if self._wake_ev is not None:
+                    self._wake_ev.set()
+            return
         self._last_activity = time.monotonic()
+        early = self._prewarm_session
+        if (self.session is None or early) and ev.kind not in ("stop",):
+            self._woke_at = getattr(ev, "at", None) or time.monotonic()
         if ev.kind == "stop":
             self._request_sleep()
             return
         if ev.kind == "listen_all":
             self._set_wake_ui("listen_all")
             self.ui.write_log("SYS: Listening to everything until you say “Raya, stop listening”.")
-            if self.session is not None:
+            if self.session is not None and not early:
                 asyncio.ensure_future(self._send_listen_all_note())
         else:
             self._set_wake_ui(self.wake.state if self.wake else "awake")
-            if self.session is None:
+            if self.session is None or early:
                 self._pending_wake = ev
+                if ev.kind == "wake" and not ev.command:
+                    # Gather the briefing's facts while Gemini connects.
+                    self._briefing_job = asyncio.get_event_loop().run_in_executor(
+                        None, lambda: _build_briefing())
         if self._wake_ev is not None:
             self._wake_ev.set()
+
+    def _session_opened(self) -> None:
+        """The session is connected and Raya is awake: let audio through and show it."""
+        if self.wake is not None:
+            ev = self._pending_wake
+            if ev is not None and ev.kind in ("typed", "phone"):
+                # Woken by click/typing/phone: the seconds before aren't meant for Gemini.
+                self.wake.drop_held()
+            elif ev is not None and ev.kind == "wake" and not ev.command:
+                # Just "okay Raya": the briefing answers it — unless the user went on
+                # talking while Gemini connected; then that's the command (no briefing).
+                if self.wake.speech_after_wake():
+                    ev.command = True
+                    self.wake.drop_held(before_wake_only=True)
+                else:
+                    self.wake.drop_held()
+            self.wake.session_ready = True
+        if self._woke_at is not None:
+            print(f"[Lat] audio open {time.monotonic() - self._woke_at:.2f}s after the wake")
+        self._woke_at = None
+        if hasattr(self.ui, "set_connection"):
+            self.ui.set_connection("connected")
+        self.ui.set_state("LISTENING")
+        self.ui.write_log("SYS: Raya online.")
 
     def _toggle_wake(self) -> None:
         """The wake chip was clicked (GUI thread): wake Raya, or put it to sleep."""
@@ -1233,9 +1364,11 @@ class RayaLive:
         self._set_wake_ui("asleep")
         if self._dashboard:
             await self._dashboard.broadcast({"type": "status", "state": "sleeping"})
-        while self.wake is not None and self.wake.state == "asleep":
+        while self.wake is not None and self.wake.state == "asleep" and not self._prewarm:
             self._wake_ev.clear()
             await self._wake_ev.wait()
+        if self.wake is not None and self.wake.state == "asleep":
+            return                                   # prewake: connect early, stay asleep
         self._set_wake_ui(self.wake.state if self.wake else "awake")
         print("[Raya] ☀️ Woke up")
 
@@ -1264,28 +1397,42 @@ class RayaLive:
                 self._sleeping = True
                 raise _GoToSleep()
 
+    PREWARM_S = 8.0          # an early connection with no confirmed wake closes after this long
+
     async def _after_wake(self) -> None:
-        """Right after connecting: typed commands, the wake briefing, or the
-        listen-to-everything note."""
+        """Right after connecting (or, for an early connection, once the wake is
+        confirmed): typed commands, the wake briefing, or the listen-to-everything note."""
+        if self._prewarm_session:
+            t0 = time.monotonic()
+            while self.wake is not None and self.wake.state == "asleep":
+                self._wake_ev.clear()
+                try:
+                    await asyncio.wait_for(self._wake_ev.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
+                if self.wake.state == "asleep" and time.monotonic() - t0 > self.PREWARM_S:
+                    print("[Raya] No wake followed — closing the early connection")
+                    self._quiet_close = True
+                    self._sleeping = True                # _watch_sleep closes the session
+                    return
+            self._prewarm_session = False
+            print(f"[Raya] ☀️ Woke up — already connected (saved {time.monotonic() - t0:.1f}s of waiting)")
+            self._session_opened()
         ev, self._pending_wake = self._pending_wake, None
         texts, self._pending_texts = self._pending_texts, []
         session = self.session
         if session is None:
             return
         for t in texts:
-            await session.send_client_content(turns=types.Content(parts=[types.Part(text=t)]), turn_complete=True)
+            await session.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=t)]), turn_complete=True)
         if self.wake is not None and self.wake.state == "listen_all":
             await self._send_listen_all_note()
         elif ev is not None and ev.kind == "wake" and not ev.command and not texts:
             try:
-                from actions.wake_briefing import build
-                user = ""
-                try:
-                    user = (json.loads(API_CONFIG_PATH.read_text(encoding="utf-8")).get("user_name") or "").strip()
-                except Exception:
-                    pass
-                note = await asyncio.get_event_loop().run_in_executor(None, lambda: build(user))
-                await session.send_client_content(turns=types.Content(parts=[types.Part(text=note)]),
+                job, self._briefing_job = getattr(self, "_briefing_job", None), None
+                note = await (job if job is not None
+                              else asyncio.get_event_loop().run_in_executor(None, _build_briefing))
+                await session.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=note)]),
                                                   turn_complete=True)
             except Exception as e:
                 print(f"[Wake] briefing failed: {e}")
@@ -1294,7 +1441,7 @@ class RayaLive:
         s = self.session
         if s is None:
             return
-        await s.send_client_content(turns=types.Content(parts=[types.Part(text=(
+        await s.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=(
             "[LISTEN_ALL] The user switched on listen-to-everything: from now on you hear the whole "
             "conversation in the room. Say only 'Okay, I'm listening.' now. After that stay completely "
             "silent unless someone says 'Raya' or clearly asks you something; keep the conversation in mind "
@@ -1354,7 +1501,7 @@ class RayaLive:
                     # The call was cancelled (or the session reconnected) but the action
                     # still ran: tell Gemini what happened so it can report it truthfully.
                     await cur.send_client_content(
-                        turns=types.Content(parts=[types.Part(text=(
+                        turns=types.Content(role="user", parts=[types.Part(text=(
                             f"[ACTION RESULT] Your earlier {fc.name} request has finished. Result: {result} "
                             "Tell the user what happened in one short sentence. Do not call the tool again."))]),
                         turn_complete=True)
@@ -1429,7 +1576,10 @@ class RayaLive:
                 else:
                     if self._gate_manual and not turn_open:
                         continue                         # left over from a turn that's closed
-                    await session.send_realtime_input(media=msg)
+                    # Gemini 3.x ignores audio sent as `media` without a rate: always
+                    # say it's 16 kHz PCM (mic and phone both send 16 kHz).
+                    await session.send_realtime_input(
+                        audio=types.Blob(data=msg["data"], mime_type="audio/pcm;rate=16000"))
             else:
                 await asyncio.sleep(0.1)
 
@@ -1624,6 +1774,9 @@ class RayaLive:
                                 self._turn_done_event.clear()
                             if in_buf:
                                 _post_user_turn()              # reply started: show what was heard now
+                            if not self._reply_timed:
+                                self._reply_timed = True
+                                self._log_latency("Raya started answering")
                             if self.audio:
                                 self.audio.play(response.data)     # non-blocking
 
@@ -1649,6 +1802,7 @@ class RayaLive:
                             txt = _clean_piece(sc.input_transcription.text)
                             if txt:
                                 in_buf.append(txt)
+                                self._reply_timed = False
                                 self._last_user_speech = time.monotonic()
                                 self._hear_while_card_open(txt)
                                 if hasattr(self.ui, "set_hearing_text"):
@@ -1671,6 +1825,7 @@ class RayaLive:
 
                             full_out = _join_pieces(out_buf)
                             if full_out:
+                                print(f"[Raya] Said: {full_out[:150]}")
                                 if hasattr(self.ui, "add_message"):
                                     self.ui.add_message("assistant", full_out)
                                 else:
@@ -1690,6 +1845,7 @@ class RayaLive:
                                 print(f"[Vision] 📤 {len(img_b):,} bytes (angle={angle}) → main session")
                                 await session.send_client_content(
                                     turns=types.Content(
+                                        role="user",
                                         parts=[
                                             types.Part(
                                                 inline_data=types.Blob(
@@ -1725,6 +1881,9 @@ class RayaLive:
                         if ids:
                             print(f"[Raya] Gemini cancelled call(s) {ids} — the actions keep running")
 
+                    if response.tool_call:
+                        self._log_latency("tool call " + ",".join(
+                            fc.name for fc in (response.tool_call.function_calls or [])))
                     if response.tool_call and all(
                             fc.name in _BACKGROUND_TOOLS for fc in (response.tool_call.function_calls or [])):
                         for fc in response.tool_call.function_calls or []:
@@ -1810,7 +1969,7 @@ class RayaLive:
             self._turn_done_event.clear()
 
         await self.session.send_client_content(
-            turns=types.Content(parts=[types.Part(text=p1)]),
+            turns=types.Content(role="user", parts=[types.Part(text=p1)]),
             turn_complete=True,
         )
         self.ui.write_log("SYS: Briefing phase 1 (greeting) sent.")
@@ -1859,7 +2018,7 @@ class RayaLive:
                     )
 
                 await self.session.send_client_content(
-                    turns=types.Content(parts=[types.Part(text=p2)]),
+                    turns=types.Content(role="user", parts=[types.Part(text=p2)]),
                     turn_complete=True,
                 )
                 self.ui.write_log("SYS: Briefing phase 2 (news) sent.")
@@ -1876,10 +2035,12 @@ class RayaLive:
         while True:
             await asyncio.sleep(10)
             alert = await asyncio.to_thread(self._sys_monitor.check)
+            if self.wake is not None and self.wake.state == "asleep":
+                continue                                 # an early connection: Raya isn't awake yet
             if alert and self.session:
                 try:
                     await self.session.send_client_content(
-                        turns=types.Content(parts=[types.Part(text=alert)]),
+                        turns=types.Content(role="user", parts=[types.Part(text=alert)]),
                         turn_complete=True,
                     )
                 except Exception as e:
@@ -1896,7 +2057,7 @@ class RayaLive:
         while True:
             await asyncio.sleep(60)   # evaluate once per minute
 
-            if not self.session:
+            if not self.session or (self.wake is not None and self.wake.state == "asleep"):
                 continue
 
             with self._speaking_lock:
@@ -1913,7 +2074,7 @@ class RayaLive:
                 memory = await asyncio.to_thread(load_memory)
                 prompt = self._proactive.build_prompt(memory)
                 await self.session.send_client_content(
-                    turns=types.Content(parts=[types.Part(text=prompt)]),
+                    turns=types.Content(role="user", parts=[types.Part(text=prompt)]),
                     turn_complete=True,
                 )
                 self.ui.write_log("SYS: Proactive check-in.")
@@ -2020,7 +2181,7 @@ class RayaLive:
                     await asyncio.sleep(0.1)
                 if self.session:
                     await self.session.send_client_content(
-                        turns=types.Content(parts=[types.Part(text=text)]),
+                        turns=types.Content(role="user", parts=[types.Part(text=text)]),
                         turn_complete=True,
                     )
                     self.ui.write_log(f"[Web]: {text}")
@@ -2102,16 +2263,21 @@ class RayaLive:
             self._dashboard = None
 
         await self._setup_wake()
+        warm = asyncio.create_task(self._warm_up())
+        self._bg_tasks.add(warm)
+        warm.add_done_callback(self._bg_tasks.discard)
 
         while True:
             if self.wake is not None and self.wake.state == "asleep":
                 await self._sleep_until_woken()
+            model = self._live_model()
             try:
-                print("[Raya] Connecting...")
+                print("[Raya] Connecting..." if not self._prewarm else "[Raya] Connecting early...")
                 if hasattr(self.ui, "set_connection"):
                     self.ui.set_connection("connecting")
                 self.ui.set_state("THINKING")
                 config = self._build_config()
+                t_connect = time.monotonic()
 
                 # Fresh client on every reconnect — avoids stale HTTP session state
                 client = genai.Client(
@@ -2120,22 +2286,19 @@ class RayaLive:
                 )
 
                 async with (
-                    client.aio.live.connect(model=LIVE_MODEL, config=config) as session,
+                    client.aio.live.connect(model=model, config=config) as session,
                     asyncio.TaskGroup() as tg,
                 ):
                     self.session          = session
-                    self.out_queue        = asyncio.Queue(maxsize=200)
+                    # Room for the whole wake buffer (up to 15 s of 20 ms chunks): what was
+                    # said while connecting is replayed at once, and a smaller queue dropped
+                    # its oldest audio — the user's actual command.
+                    self.out_queue        = asyncio.Queue(maxsize=1000)
                     self._turn_done_event = asyncio.Event()
                     if self.gate is not None:
                         self.gate.reset()                # drop any turn begun while connecting
-                    if self.wake is not None:
-                        ev = self._pending_wake
-                        if ev is not None and (ev.kind in ("typed", "phone") or
-                                               (ev.kind == "wake" and not ev.command)):
-                            # Woken by click/typing/phone: the seconds before aren't meant for
-                            # Gemini. Just "okay Raya": the briefing answers it.
-                            self.wake.drop_held()
-                        self.wake.session_ready = True
+                    self._prewarm = False
+                    self._prewarm_session = self.wake is not None and self.wake.state == "asleep"
 
                     # Reset transient state that must not carry over from a previous session
                     self._pending_vision       = None
@@ -2145,11 +2308,16 @@ class RayaLive:
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
 
-                    print("[Raya] Connected.")
-                    if hasattr(self.ui, "set_connection"):
-                        self.ui.set_connection("connected")
-                    self.ui.set_state("LISTENING")
-                    self.ui.write_log("SYS: Raya online.")
+                    self._session_started = time.monotonic()
+                    if self._prewarm_session:
+                        print(f"[Raya] Connected early to {model.split('/')[-1]} in "
+                              f"{time.monotonic() - t_connect:.1f}s — still asleep, nothing sent")
+                    else:
+                        woke = (f", {time.monotonic() - self._woke_at:.1f}s after waking"
+                                if self._woke_at else "")
+                        print(f"[Raya] Connected to {model.split('/')[-1]} in "
+                              f"{time.monotonic() - t_connect:.1f}s{woke}.")
+                        self._session_opened()
 
                     if self._dashboard:
                         await self._dashboard.broadcast({"type": "status", "state": "active"})
@@ -2182,7 +2350,11 @@ class RayaLive:
                 # externally, which `except Exception` would miss, letting the
                 # exception escape the while-loop and causing asyncio.run() to
                 # start shutdown — resulting in "executor after shutdown" errors).
-                err_str = str(e)
+                err_str = _error_text(e)
+                if ("is not found for API version" in err_str or "not supported for bidiGenerateContent" in err_str):
+                    self._bad_models.add(model)
+                    print(f"[Raya] {model} isn't available to this key — trying the next Live model.")
+                    self._quick_reconnect = True
                 if self._quick_reconnect or self._sleeping:
                     err_str = ""                          # planned: voice-gate mode change or sleep
                 else:
@@ -2190,7 +2362,8 @@ class RayaLive:
                     traceback.print_exc()
 
                 # Invalid API key — stop hammering the API, prompt re-configuration
-                if "API key not valid" in err_str or "1007" in err_str:
+                # Only a rejected key means "re-enter it" — a 1007 is any invalid request.
+                if "API key not valid" in err_str or "API_KEY_INVALID" in err_str:
                     self.ui.write_log("ERR: API key invalid — please re-enter your key.")
                     if hasattr(self.ui, "set_connection"):
                         self.ui.set_connection("offline", "Your Gemini API key was rejected. Enter a new key.")
@@ -2203,26 +2376,34 @@ class RayaLive:
                     continue
 
                 # Network / timeout errors — log clearly and back off
+                # Retry at once, then back off: a dropped connection (1006, a handshake
+                # timeout) usually works again straight away, and the user is waiting.
+                started = getattr(self, "_session_started", None)
+                if (started is not None and time.monotonic() - started > 15) or not err_str:
+                    self._fails = 0                      # that session worked a while, or closed on purpose
+                self._session_started = None
+                self._fails = getattr(self, "_fails", 0) + (1 if err_str else 0)
+                self._conn_backoff = _RETRY_DELAYS[max(0, min(self._fails - 1, len(_RETRY_DELAYS) - 1))]
                 is_net_err = any(k in err_str for k in (
                     "TimeoutError", "timed out", "getaddrinfo", "CancelledError",
-                    "ConnectionRefusedError", "OSError", "Cannot connect",
+                    "ConnectionRefusedError", "OSError", "Cannot connect", "1006", "1011",
                 ))
-                if is_net_err:
-                    _conn_backoff = min(getattr(self, "_conn_backoff", 3) * 2, 60)
-                    self._conn_backoff = _conn_backoff
+                if is_net_err and self._fails >= 3:
                     self.ui.write_log(
-                        f"SYS: Can't reach Gemini — retrying in {_conn_backoff} s. "
+                        f"SYS: Can't reach Gemini — retrying in {self._conn_backoff:g} s. "
                         "Check your internet connection (a VPN may be needed in some regions)."
                     )
                     if hasattr(self.ui, "set_connection"):
-                        self.ui.set_connection("reconnecting", f"Can't reach Gemini — retrying in {_conn_backoff} s.")
-                else:
-                    self._conn_backoff = 3
+                        self.ui.set_connection("reconnecting",
+                                               f"Can't reach Gemini — retrying in {self._conn_backoff:g} s.")
             finally:
                 self.session = None
+                self._prewarm = False                    # a failed early connect waits for a real wake
                 self.out_queue = None                    # its sender is gone; nothing queued now would be sent
                 if self.wake is not None:
                     self.wake.session_ready = False
+                    if not self._sleeping and self.wake.state != "asleep":
+                        self.wake.hold()                 # keep what the user says until we're back
 
             self.set_speaking(False)
             self.ui.set_state("SLEEPING")
@@ -2233,12 +2414,17 @@ class RayaLive:
             if self._sleeping:
                 self._sleeping = False
                 self._sleep_after_reply = False
+                self._prewarm_session = False
+                if self._quiet_close:
+                    self._quiet_close = False         # an early connection nobody used: still asleep
+                    self._set_wake_ui("asleep")
+                    continue
                 self.wake.sleep()
                 self._set_wake_ui("asleep")
                 print("[Raya] 💤 Asleep — listening only for “Raya” on this Mac.")
                 continue
 
-            delay = getattr(self, "_conn_backoff", 3)
+            delay = getattr(self, "_conn_backoff", 0.3)
             if self._quick_reconnect:
                 self._quick_reconnect = False
                 delay = 0.3
@@ -2246,8 +2432,9 @@ class RayaLive:
             await asyncio.sleep(delay)
 
 def _single_instance_lock():
-    """Only one Raya at a time: two would share the mic and both answer."""
-    path = BASE_DIR / "config" / ".raya.lock"
+    """Only one Raya at a time: two would share the mic and both answer.
+    A test instance (RAYA_TEST_INPUT_DIR) uses neither mic nor speaker, so it has its own lock."""
+    path = BASE_DIR / "config" / (".raya-test.lock" if os.environ.get("RAYA_TEST_INPUT_DIR") else ".raya.lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     f = open(path, "a+")
     try:
@@ -2277,7 +2464,7 @@ def main():
     live: dict = {}
 
     # Double-tap Right Option wakes Raya (or puts it to sleep) from any app.
-    if _platform.system() == "Darwin":
+    if _platform.system() == "Darwin" and not os.environ.get("RAYA_TEST_INPUT_DIR"):
         try:
             from actions.mac.hotkey import install as _install_hotkey
             _install_hotkey(lambda: live.get("raya") and live["raya"]._toggle_wake())

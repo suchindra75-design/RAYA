@@ -1,3 +1,6 @@
+import difflib
+import os
+import re
 import time
 import subprocess
 import platform
@@ -71,11 +74,106 @@ def _normalize(raw: str) -> str:
     if key in _APP_ALIASES:
         return _APP_ALIASES[key].get(_SYSTEM, raw)
 
+    # whole words only: "edge" must not match "knowledge", nor "git" "digital"
+    words = set(re.findall(r"[a-z0-9]+", key))
     for alias_key, os_map in _APP_ALIASES.items():
-        if alias_key in key or key in alias_key:
+        if set(alias_key.split()) <= words:
             return os_map.get(_SYSTEM, raw)
 
-    return raw  
+    return raw
+
+
+# How speech recognition tends to spell app names (heard → real name). Used
+# only when the real app is installed.
+_SOUNDS_LIKE = {
+    "cloud": "Claude", "claw": "Claude", "clod": "Claude", "clawed": "Claude", "claud": "Claude",
+    "cloude": "Claude", "cloth": "Claude", "claude ai": "Claude", "cloud ai": "Claude", "clot": "Claude",
+    "whats app": "WhatsApp", "what's app": "WhatsApp", "what sap": "WhatsApp", "watts app": "WhatsApp",
+    "whatsapp desktop": "WhatsApp",
+    "face time": "FaceTime", "imessage": "Messages", "i message": "Messages", "message": "Messages",
+    "settings": "System Settings", "system preferences": "System Settings", "preferences": "System Settings",
+    "chrome": "Google Chrome", "google": "Google Chrome",
+    "x code": "Xcode", "ex code": "Xcode", "codecs": "Codex", "open code": "OpenCode",
+    "voice memos": "VoiceMemos", "find my": "FindMy", "calender": "Calendar", "note": "Notes",
+    "photo": "Photos", "music app": "Music", "apple music": "Music", "app store": "App Store",
+}
+
+# Things people "open" that are websites when no app of that name is installed.
+WEB_APPS = {
+    "gmail": "https://mail.google.com", "google mail": "https://mail.google.com",
+    "instagram": "https://www.instagram.com", "insta": "https://www.instagram.com",
+    "youtube": "https://www.youtube.com", "facebook": "https://www.facebook.com",
+    "twitter": "https://x.com", "x": "https://x.com", "linkedin": "https://www.linkedin.com",
+    "netflix": "https://www.netflix.com", "chatgpt": "https://chatgpt.com", "chat gpt": "https://chatgpt.com",
+    "gemini": "https://gemini.google.com", "google drive": "https://drive.google.com",
+    "drive": "https://drive.google.com", "google docs": "https://docs.google.com",
+    "google sheets": "https://sheets.google.com", "google calendar": "https://calendar.google.com",
+    "google maps": "https://maps.google.com", "amazon": "https://www.amazon.in", "flipkart": "https://www.flipkart.com",
+    "github": "https://github.com", "reddit": "https://www.reddit.com", "telegram": "https://web.telegram.org",
+    "discord": "https://discord.com/app", "notion": "https://www.notion.so", "figma": "https://www.figma.com",
+    "canva": "https://www.canva.com", "hotstar": "https://www.hotstar.com", "prime video": "https://www.primevideo.com",
+    "spotify web": "https://open.spotify.com", "whatsapp web": "https://web.whatsapp.com",
+}
+
+
+def web_app_url(raw: str) -> str | None:
+    key = re.sub(r"\s+(app|website|site|web)$", "", raw.lower().strip()).strip()
+    return WEB_APPS.get(key)
+
+
+_MAC_APP_DIRS = ["/Applications", "/System/Applications", "/System/Applications/Utilities",
+                 "~/Applications", "/Applications/Utilities"]
+_mac_apps_cache: tuple[float, dict[str, str]] = (0.0, {})
+
+
+def _installed_mac_apps() -> dict[str, str]:
+    """lower-case name → real app name, for every .app in the usual folders (cached 60 s)."""
+    global _mac_apps_cache
+    t, apps = _mac_apps_cache
+    if apps and time.monotonic() - t < 60:
+        return apps
+    apps = {}
+    for d in _MAC_APP_DIRS:
+        try:
+            for name in os.listdir(os.path.expanduser(d)):
+                if name.endswith(".app"):
+                    apps.setdefault(name[:-4].lower(), name[:-4])
+        except OSError:
+            pass
+    _mac_apps_cache = (time.monotonic(), apps)
+    return apps
+
+
+def resolve_mac_app(raw: str, apps: dict[str, str] | None = None) -> str | None:
+    """The installed app the user most likely means, or None.
+
+    Tries the exact name, the alias tables, a name that starts with or contains
+    the words heard, then a close spelling ("Calender" → Calendar)."""
+    apps = _installed_mac_apps() if apps is None else apps
+    key = re.sub(r"\s+", " ", raw.lower().strip().removesuffix(".app")).strip()
+    key = re.sub(r"^(the|my)\s+", "", key)
+    key = re.sub(r"\s+(app|application)$", "", key) or key
+    if not key:
+        return None
+    if key in apps:
+        return apps[key]
+    if key in WEB_APPS:
+        return None                      # a website (Gmail, Instagram…) unless an app has its exact name
+    for cand in (_SOUNDS_LIKE.get(key), _APP_ALIASES.get(key, {}).get("Darwin")):
+        if cand and cand.lower() in apps:
+            return apps[cand.lower()]
+    nospace = key.replace(" ", "")
+    for low, real in apps.items():
+        if low.replace(" ", "") == nospace:
+            return real
+    starts = [real for low, real in apps.items() if low.startswith(key + " ") or low.startswith(key)]
+    if len(key) >= 3 and starts:
+        return min(starts, key=len)
+    words = [real for low, real in apps.items() if key in low.split()]
+    if words:
+        return min(words, key=len)
+    close = difflib.get_close_matches(key, list(apps), n=1, cutoff=0.8)
+    return apps[close[0]] if close else None
 
 def _launch_windows(app_name: str) -> bool:
 
@@ -251,6 +349,25 @@ def open_app(
     launcher = _OS_LAUNCHERS.get(_SYSTEM)
     if launcher is None:
         return f"Unsupported operating system: {_SYSTEM}"
+
+    if _SYSTEM == "Darwin":
+        real = resolve_mac_app(app_name)
+        url = web_app_url(app_name) if real is None else None
+        if url:
+            print(f"[open_app] '{app_name}' is a website here → {url}")
+            subprocess.run(["open", url], capture_output=True, timeout=8)
+            return f"Opened {app_name} in the browser."
+        if real is None:
+            print(f"[open_app] No installed app matches '{app_name}'")
+            return (f"There's no app called '{app_name}' on this Mac. "
+                    "Ask the user which app they meant (it may have been misheard).")
+        print(f"[open_app] Launching: '{app_name}' → '{real}' (Darwin)")
+        if player:
+            player.write_log(f"[open_app] {real}")
+        r = subprocess.run(["open", "-a", real], capture_output=True, timeout=8)
+        if r.returncode == 0:
+            return f"Opened {real}."
+        return f"Failed to open {real}: {r.stderr.decode(errors='ignore').strip()[:150]}"
 
     normalized = _normalize(app_name)
     print(f"[open_app] Launching: '{app_name}' → '{normalized}' ({_SYSTEM})")

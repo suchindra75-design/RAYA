@@ -94,6 +94,10 @@ class _Ctl(wake.WakeController):
         self._held = None
         self._fired = set()
         self._continued = False
+        self._prewoke = False
+        self._fed = 0
+        self._utt_start = None
+        self._wake_mark = 0
         import queue
         self._q = queue.Queue(maxsize=10)
 
@@ -103,8 +107,12 @@ class ControllerTests(unittest.TestCase):
         c = _Ctl()
         for i in range(5):
             c.feed(np.full(160, i, np.int16), True)
-        c._check("RIAH OPEN", final=False)              # one command word so far: wait
-        self.assertEqual(c.events, [])
+        c._check("RIAH OPEN", final=False)              # one command word so far: just start connecting
+        self.assertEqual([e.kind for e in c.events], ["prewake"])
+        self.assertEqual(c.state, "asleep", "a prewake sends nothing")
+        c._check("RIAH OPEN", final=False)
+        self.assertEqual(len(c.events), 1, "one prewake per utterance")
+        c.events.clear()
         c._check("RIAH OPEN CHROME", final=False)       # two words: a command, wake now
         self.assertEqual([e.kind for e in c.events], ["name"])
         self.assertTrue(c.events[0].command)
@@ -116,6 +124,30 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(c.open)
         self.assertEqual(len(c.take_held()), 5, "the audio with the name is replayed")
         self.assertEqual(c.take_held(), [])
+
+    def test_replays_only_the_waking_sentence(self):
+        c = _Ctl()
+        c._ring = __import__("collections").deque(maxlen=600)
+        for i in range(500):                      # 5 s of room talk, then the name at frame 450
+            c.feed(np.full(160, i, np.int16), i >= 450)
+        c._utt_start = 450
+        c.wake("name", "Raya", command=True)
+        held = c.take_held()
+        self.assertEqual(len(held), 90, "0.4 s before the sentence + the sentence")
+        self.assertEqual(int(held[0][0][0]), 410)
+
+    def test_bare_wake_keeps_what_came_after(self):
+        c = _Ctl()
+        for i in range(50):
+            c.feed(np.zeros(160, np.int16), True)       # "okay Raya"
+        c.wake("wake", "Raya", command=False)
+        self.assertFalse(c.speech_after_wake())
+        for i in range(30):
+            c.feed(np.ones(160, np.int16), True)        # "what time is it", while connecting
+        self.assertTrue(c.speech_after_wake())
+        c.drop_held(before_wake_only=True)
+        c.session_ready = True
+        self.assertEqual(len(c.take_held()), 30)
 
     def test_wake_phrase_alone_means_briefing(self):
         c = _Ctl()
@@ -171,7 +203,10 @@ class SegmenterTests(unittest.TestCase):
                 calls.append(len(x) / 16000)
                 return iter([type("S", (), {"text": " hello there"})()]), None
 
-        c = wake.WakeController(lambda e: None, model=FakeModel())
+        class NoPeek(wake.WakeController):
+            EARLY_S = ()
+
+        c = NoPeek(lambda e: None, model=FakeModel())
         try:
             f = np.full(160, 500, np.int16)
             for _ in range(600):                  # 6 s of speech
@@ -190,6 +225,35 @@ class SegmenterTests(unittest.TestCase):
         self.assertEqual(len(calls), 2, calls)
         self.assertAlmostEqual(calls[0], 3.0, delta=0.35)     # the window, not all 6 s
         self.assertLess(calls[1], 2.0)
+
+
+    def test_peeks_early_and_prewakes_on_the_name(self):
+        import time
+
+        calls, events = [], []
+
+        class FakeModel:
+            def transcribe(self, x, **kw):
+                calls.append(len(x) / 16000)
+                text = " Raya, open" if len(calls) == 1 else " Raya, open Claude please."
+                return iter([type("S", (), {"text": text})()]), None
+
+        c = wake.WakeController(events.append, model=FakeModel())
+        try:
+            f = np.full(160, 500, np.int16)
+            for _ in range(200):                  # 2 s of speech
+                c.feed(f, True)
+            for _ in range(80):
+                c.feed(np.zeros(160, np.int16), False)
+            end = time.monotonic() + 5
+            while len(calls) < 2 and time.monotonic() < end:
+                time.sleep(0.05)
+            time.sleep(0.1)
+        finally:
+            c.close()
+        self.assertAlmostEqual(calls[0], 1.2, delta=0.05)   # the peek
+        self.assertEqual([e.kind for e in events], ["prewake", "name"])
+        self.assertTrue(events[1].command)
 
 
 class HotkeyTests(unittest.TestCase):
