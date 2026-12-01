@@ -74,14 +74,14 @@ def download_model(progress=None) -> None:
 _GREET = ("HEY", "HAY", "HE", "HA", "HERE", "OKAY", "OK", "O")
 _NOT_NAME = {"RYAN", "RAIN", "RAN", "RAY", "RAW", "REAR", "REAL", "RIOT", "RAILWAY", "RAILS", "AREA",
              "ERA", "ROW", "RAID", "RAISE", "RAYS", "NEAR", "IDEA", "MARIA", "IRA", "ARIA", "HERE", "HEAR"}
-_NAME_KEYS = {"RAIA", "RIA", "RAA", "RAIAR", "RAIER", "RAIL", "NIA", "RA", "RAI"}
+_NAME_KEYS = {"RAIA", "RIA", "RAA", "RAIAR", "RAIER", "RAIL", "NIA", "RA", "RAI", "REA"}   # REA: "Rhea"
 # "okay Raya" run together: O KAYAH, A CAIAH, A CAYRA → K/C + this key
 _OKAY_MERGED = {"AIA", "AIRA", "AIAR", "ADIA", "ARIA", "ADIAR", "ADIA"}
 _WAKE_UP = re.compile(r"\b(WAKE|WIG|WAG|WEAK|WEEK|QUICK|WALK)\s?UP")
 _STOP = re.compile(r"\b(STOP|STOPPED|STOB|STOCK)\s+LISTEN|\bGO\s?TO\s+SLEEP|\bGOTE\s+TO\s+SLEEP|\bASLEEP\b")
 _LISTEN_ALL = re.compile(r"\bLISTEN(ED|S)?\s+(TO|THROUGH)\s+EVERYTHING|\bTO\s+EVERYTHING\b")
 _BUDDY_WORDS = {"HAYBODY", "HEYBODY", "HEREBODY", "HEYBUDDY", "HAYBUDDY", "HEBUDDY", "HEBODY"}
-_BUDDY = re.compile(r"^(?:(HEY|HAY|HE|A|HERE)\s?)?(BUDDY|BODY)$|^(HEY|HAY|HERE)(BUDDY|BODY)$")
+_BUDDY = re.compile(r"^(?:(HEY|HAY|HE|HI|A|HERE)\s?)?(BUDDY|BODY)$|^(HEY|HAY|HERE)(BUDDY|BODY)$")
 
 
 def _key(word: str) -> str:
@@ -184,6 +184,21 @@ def match(text: str) -> list[Match]:
         elif _WAKE_UP.search(rest) or _WAKE_UP.search(" ".join(before)):
             out.append(Match("wake_up", rest))
         return out
+    # "Raya" in some Indian accents comes out as REAL: only at the very start (after
+    # okay/hey at most), and only alone or with a command word next — never
+    # "okay, real quick" or "the real problem".
+    for i, w in enumerate(words[:2]):
+        if w == "REAL" and all(b in _GREETINGS for b in words[:i]):
+            rest_words = words[i + 1:]
+            if (not rest_words and i == 1) or (rest_words and rest_words[0] in _COMMAND):
+                rest = " ".join(rest_words)
+                out = [Match("name", rest)]
+                if _STOP.search(rest):
+                    out.append(Match("stop", rest))
+                elif _LISTEN_ALL.search(rest):
+                    out.append(Match("listen_all", rest))
+                return out
+            break
     # "okay Ryan": Whisper's favourite spelling of "okay Raya" (but not "hey Ryan")
     if len(words) >= 2 and words[0] in ("OKAY", "OK") and words[1] == "RYAN":
         return [Match("name", " ".join(words[2:]))]
@@ -242,6 +257,7 @@ class WakeController:
         self._fed = 0                            # frames fed so far (index of the next one)
         self._utt_start: int | None = None       # index of the first frame of the current utterance
         self._wake_mark = 0                      # held frames that came before the wake itself
+        self.wakes = 0                           # times woken (lets the app spot a wake still in flight)
         self._q: queue.Queue = queue.Queue(maxsize=1500)
         self._stop = threading.Event()
         self._fired: set[str] = set()            # kinds already acted on in this utterance
@@ -315,6 +331,7 @@ class WakeController:
         with self._lock:
             was = self.state
             if was == "asleep":
+                self.wakes += 1
                 # Replay only the sentence that woke Raya (from just before it began),
                 # not the room talk of the seconds before.
                 ring = list(self._ring)
@@ -379,6 +396,7 @@ class WakeController:
                     buf = list(pre)
                     self._utt_start = idx - len(pre) + 1
                     self._prewoke = False
+                    self._fired.clear()            # a new sentence: nothing acted on yet
                     peeks = list(early)
                 continue
             silence = 0 if speech else silence + 1
@@ -401,6 +419,7 @@ class WakeController:
 
     def _transcribe(self, frames: list[np.ndarray], continued: bool, partial: bool = False) -> None:
         x = np.concatenate(frames).astype(np.float32) / 32768.0
+        t0 = time.monotonic()
         try:
             segs, _ = self._model.transcribe(x, language="en", beam_size=1, without_timestamps=True,
                                              condition_on_previous_text=False, vad_filter=False)
@@ -408,6 +427,7 @@ class WakeController:
         except Exception as e:
             print(f"[Wake] recognizer failed: {e}")
             return
+        self._asr_ms = (time.monotonic() - t0) * 1000
         self.process_text(text, continued, partial=partial)
 
     def process_text(self, text: str, continued: bool = False, partial: bool = False) -> None:
@@ -417,7 +437,7 @@ class WakeController:
         if _DEBUG and norm:
             # Opt-in (RAYA_WAKE_DEBUG=1), local stdout only: for tuning to a voice.
             print(f"[WakeDbg] {'peek' if partial else 'heard'} {norm!r} → {[m.kind for m in match(norm)]} "
-                  f"while {self.state}")
+                  f"while {self.state} (asr {getattr(self, '_asr_ms', 0):.0f} ms, {self._q.qsize() * 10} ms behind)")
         if not partial:
             self._fired.clear()
         self._continued = continued
@@ -441,7 +461,10 @@ class WakeController:
                 # Wake on the end of the utterance, or as soon as a couple of
                 # command words follow; audio keeps buffering meanwhile.
                 cmd = command_words(m.after) or ("…" if self._continued and final else "")
-                if not final and len(cmd.split()) < 2:
+                # Mid-sentence, two command words are enough to wake — but not "go to…",
+                # "stop…": that may be "go to sleep", which needs no waking at all.
+                unsure = cmd.split()[:1] in (["GO"], ["STOP"], ["SLEEP"], ["GOOD"], ["BYE"])
+                if not final and (len(cmd.split()) < 2 or unsure):
                     # The name, but the sentence isn't finished: start connecting to
                     # Gemini now (no audio is sent until the wake is confirmed).
                     if not self._prewoke:

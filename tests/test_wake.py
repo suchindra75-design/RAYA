@@ -74,6 +74,19 @@ class MatcherTests(unittest.TestCase):
         self.assertEqual(kinds("OKAY RYAN"), ["name"])
         self.assertEqual(kinds("HEY RYAN WHAT'S UP"), [])
 
+    def test_accent_forms_of_the_name(self):
+        # How Whisper writes "Raya" in Telugu / Tamil / Kannada accents (macOS Geeta, Vani, Soumya)
+        self.assertEqual(kinds("OKAY REAL"), ["name"])
+        self.assertEqual(kinds("OK REAL WHAT'S THE TIME"), ["name"])
+        self.assertEqual(kinds("REAL LISTEN TO EVERYTHING"), ["name", "listen_all"])
+        self.assertEqual(kinds("OKAY RHEA WHAT TIME IS IT"), ["name"])
+        self.assertEqual(kinds("HI BUDDY"), ["buddy"])
+        self.assertEqual(kinds("HEY BUDDY HOW ARE YOU"), ["buddy"])
+        for t in ("OKAY REAL QUICK LET ME CHECK", "REAL TALK I AM TIRED", "THE REAL PROBLEM IS THE TRAFFIC",
+                  "REAL MADRID WON THE MATCH", "IS IT REAL TELL ME", "REAL", "RHEA IS MY COUSIN",
+                  "MY BUDDY IS HERE"):
+            self.assertEqual(kinds(t), [], t)
+
     def test_name_late_in_sentence_is_ignored(self):
         self.assertEqual(kinds("YESTERDAY WE TALKED FOR HOURS AND RAYA WAS THERE"), [])
 
@@ -98,6 +111,7 @@ class _Ctl(wake.WakeController):
         self._fed = 0
         self._utt_start = None
         self._wake_mark = 0
+        self.wakes = 0
         import queue
         self._q = queue.Queue(maxsize=10)
 
@@ -254,6 +268,41 @@ class SegmenterTests(unittest.TestCase):
         self.assertAlmostEqual(calls[0], 1.2, delta=0.05)   # the peek
         self.assertEqual([e.kind for e in events], ["prewake", "name"])
         self.assertTrue(events[1].command)
+
+
+    def test_peek_works_after_an_earlier_wake(self):
+        import time
+
+        calls, events = [], []
+
+        class FakeModel:
+            def transcribe(self, x, **kw):
+                calls.append(len(x) / 16000)
+                text = {1: " Raya, go to sleep.", 2: " Raya, tell me", 3: " Raya, tell me a joke."}[len(calls)]
+                return iter([type("S", (), {"text": text})()]), None
+
+        c = wake.WakeController(events.append, model=FakeModel())
+        try:
+            f = np.full(160, 500, np.int16)
+            c.state = "awake"
+            for _ in range(100):                  # "Raya, go to sleep" while awake (1 s: no peek)
+                c.feed(f, True)
+            for _ in range(80):
+                c.feed(np.zeros(160, np.int16), False)
+            end = time.monotonic() + 5
+            while len(calls) < 1 and time.monotonic() < end:
+                time.sleep(0.05)
+            time.sleep(0.1)
+            c.sleep()
+            events.clear()
+            for _ in range(200):                  # then "Raya, tell me a joke" while asleep
+                c.feed(f, True)
+            while len(calls) < 2 and time.monotonic() < end + 5:
+                time.sleep(0.05)
+            time.sleep(0.1)
+            self.assertEqual([e.kind for e in events], ["name"], "woke at the peek")
+        finally:
+            c.close()
 
 
 class HotkeyTests(unittest.TestCase):

@@ -718,6 +718,30 @@ def _tool_detail(name: str, args: dict) -> str:
     return ""
 
 
+class _QuickClose:
+    """Wraps a Live connection so leaving it never waits long for the socket to
+    close: on a slow network that took up to 40 s, and Raya couldn't go to sleep
+    or reconnect meanwhile. The close finishes in the background."""
+
+    def __init__(self, cm, bg: set):
+        self._cm, self._bg = cm, bg
+
+    async def __aenter__(self):
+        return await self._cm.__aenter__()
+
+    async def __aexit__(self, *exc):
+        t = asyncio.ensure_future(self._cm.__aexit__(*exc))
+        try:
+            await asyncio.wait_for(asyncio.shield(t), 1.5)
+        except asyncio.TimeoutError:
+            print("[Raya] The old connection is slow to close — finishing that in the background")
+            self._bg.add(t)
+            t.add_done_callback(lambda f: (self._bg.discard(f), f.cancelled() or f.exception()))
+        except Exception:
+            pass
+        return False
+
+
 def _build_briefing() -> str:
     from actions.wake_briefing import build
     try:
@@ -803,6 +827,7 @@ class RayaLive:
         self._prewarm = False                       # connect now, before the wake is confirmed
         self._prewarm_session = False               # the current session was opened early and is still asleep
         self._quiet_close = False                   # close without the "asleep" message (prewarm unused)
+        self._early_woken = False                   # the wake event for an early session has been handled
 
     def _live_model(self) -> str:
         """The Live model to connect to: config's "live_model", else the best that works."""
@@ -1295,6 +1320,10 @@ class RayaLive:
             return
         self._last_activity = time.monotonic()
         early = self._prewarm_session
+        if ev.kind != "stop" and self.wake is not None:
+            self._wakes_seen = self.wake.wakes
+        if early and ev.kind != "stop":
+            self._early_woken = True                 # _after_wake may open the mic now
         if (self.session is None or early) and ev.kind not in ("stop",):
             self._woke_at = getattr(ev, "at", None) or time.monotonic()
         if ev.kind == "stop":
@@ -1404,13 +1433,15 @@ class RayaLive:
         confirmed): typed commands, the wake briefing, or the listen-to-everything note."""
         if self._prewarm_session:
             t0 = time.monotonic()
-            while self.wake is not None and self.wake.state == "asleep":
+            # Wait for the wake *event* (not just the detector's state, which changes
+            # first): it says whether this was a bare "okay Raya" or a command.
+            while self.wake is not None and not self._early_woken:
                 self._wake_ev.clear()
                 try:
                     await asyncio.wait_for(self._wake_ev.wait(), timeout=0.5)
                 except asyncio.TimeoutError:
                     pass
-                if self.wake.state == "asleep" and time.monotonic() - t0 > self.PREWARM_S:
+                if not self._early_woken and time.monotonic() - t0 > self.PREWARM_S:
                     print("[Raya] No wake followed — closing the early connection")
                     self._quiet_close = True
                     self._sleeping = True                # _watch_sleep closes the session
@@ -2273,9 +2304,10 @@ class RayaLive:
             model = self._live_model()
             try:
                 print("[Raya] Connecting..." if not self._prewarm else "[Raya] Connecting early...")
-                if hasattr(self.ui, "set_connection"):
-                    self.ui.set_connection("connecting")
-                self.ui.set_state("THINKING")
+                if not self._prewarm:                    # an early connect stays invisible until the wake
+                    if hasattr(self.ui, "set_connection"):
+                        self.ui.set_connection("connecting")
+                    self.ui.set_state("THINKING")
                 config = self._build_config()
                 t_connect = time.monotonic()
 
@@ -2286,7 +2318,7 @@ class RayaLive:
                 )
 
                 async with (
-                    client.aio.live.connect(model=model, config=config) as session,
+                    _QuickClose(client.aio.live.connect(model=model, config=config), self._bg_tasks) as session,
                     asyncio.TaskGroup() as tg,
                 ):
                     self.session          = session
@@ -2298,7 +2330,11 @@ class RayaLive:
                     if self.gate is not None:
                         self.gate.reset()                # drop any turn begun while connecting
                     self._prewarm = False
-                    self._prewarm_session = self.wake is not None and self.wake.state == "asleep"
+                    # Still asleep (an early connect), or woken while connecting but the
+                    # wake event isn't handled yet: wait for it before opening the mic.
+                    self._prewarm_session = self.wake is not None and (
+                        self.wake.state == "asleep" or self.wake.wakes > getattr(self, "_wakes_seen", 0))
+                    self._early_woken = False
 
                     # Reset transient state that must not carry over from a previous session
                     self._pending_vision       = None
