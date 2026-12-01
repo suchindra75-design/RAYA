@@ -102,7 +102,7 @@ def _edit1(a: str, b: str) -> bool:
 _STRONG_WORDS = {"RAYA", "RAIA", "RAYAH", "RAIYA", "RAAYA", "RIAH", "RYAH", "RAWYA", "RAYYA"}
 # Words that, right after "okay"/"hey", are how a run-together greeting hides the name.
 _GREET_MERGED = ("OKAY", "OKI", "OKE", "OKAI", "HEY", "HAY")
-_GREETINGS = {"OKAY", "OK", "HEY", "HAY", "HI", "O", "OKI"}
+_GREETINGS = {"OKAY", "OK", "HEY", "HAY", "HI", "O", "OKI", "OKIE", "OKEY", "OKE", "OKAI"}
 # A weak name form ("Ria", "Raja") only counts when one of these follows it:
 # family talk says "Raja, you…", "Riya, come here", not "Riya, open WhatsApp".
 _COMMAND = {"OPEN", "SEND", "MESSAGE", "TEXT", "CALL", "PLAY", "PAUSE", "STOP", "WHAT", "WHAT'S", "WHATS",
@@ -240,7 +240,7 @@ class WakeController:
     """On-device wake detection plus the asleep / awake / listen_all state."""
 
     PREROLL_S = 6.0          # audio kept from before the name was recognised
-    MAX_BUFFER_S = 15.0      # cap while Gemini is still connecting
+    MAX_BUFFER_S = 30.0      # cap while Gemini is still connecting (a slow network took 20 s)
     WINDOW_S = 3.0           # transcribe at most this much of each utterance (the name comes first)
     EARLY_S = (1.2,)         # also peek at the utterance so far (while asleep), to start connecting early
     END_SILENCE_S = 0.5      # an utterance ends after this much non-speech

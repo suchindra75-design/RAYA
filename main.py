@@ -2322,10 +2322,10 @@ class RayaLive:
                     asyncio.TaskGroup() as tg,
                 ):
                     self.session          = session
-                    # Room for the whole wake buffer (up to 15 s of 20 ms chunks): what was
+                    # Room for the whole wake buffer (up to 30 s of 20 ms chunks): what was
                     # said while connecting is replayed at once, and a smaller queue dropped
                     # its oldest audio — the user's actual command.
-                    self.out_queue        = asyncio.Queue(maxsize=1000)
+                    self.out_queue        = asyncio.Queue(maxsize=1600)
                     self._turn_done_event = asyncio.Event()
                     if self.gate is not None:
                         self.gate.reset()                # drop any turn begun while connecting
