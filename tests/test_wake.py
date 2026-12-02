@@ -108,6 +108,7 @@ class _Ctl(wake.WakeController):
         self._fired = set()
         self._continued = False
         self._prewoke = False
+        self._peek_after = []
         self._fed = 0
         self._utt_start = None
         self._wake_mark = 0
@@ -162,6 +163,17 @@ class ControllerTests(unittest.TestCase):
         c.drop_held(before_wake_only=True)
         c.session_ready = True
         self.assertEqual(len(c.take_held()), 30)
+
+    def test_final_trusts_the_peek_when_the_command_matches(self):
+        c = _Ctl()
+        c._check("REA OPEN", final=False)                     # peek: the name, then OPEN
+        self.assertEqual([e.kind for e in c.events], ["prewake"])
+        c._check("REAR OPEN NOTES AND THEN OPEN CALENDAR", final=True)
+        self.assertEqual([e.kind for e in c.events], ["prewake", "name"])
+        c2 = _Ctl()
+        c2._check("REA OPEN", final=False)
+        c2._check("REAR WINDOW IS BROKEN", final=True)        # different words: no wake
+        self.assertEqual([e.kind for e in c2.events], ["prewake"])
 
     def test_wake_phrase_alone_means_briefing(self):
         c = _Ctl()

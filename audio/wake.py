@@ -263,6 +263,7 @@ class WakeController:
         self._fired: set[str] = set()            # kinds already acted on in this utterance
         self._continued = False                  # the utterance went on past the window
         self._prewoke = False                    # a prewake was sent for this utterance
+        self._peek_after: list[str] = []         # command words the peek heard after the name
         if model is None:
             from faster_whisper import WhisperModel
             # Four threads: a check takes ~0.4 s instead of ~0.8 s on one (Intel i7), and
@@ -396,6 +397,7 @@ class WakeController:
                     buf = list(pre)
                     self._utt_start = idx - len(pre) + 1
                     self._prewoke = False
+                    self._peek_after = []
                     self._fired.clear()            # a new sentence: nothing acted on yet
                     peeks = list(early)
                 continue
@@ -448,6 +450,14 @@ class WakeController:
     def _check(self, text: str, final: bool) -> None:
         """Act on a partial or final transcript of the current utterance."""
         found = match(text)
+        if final and not found and self._prewoke and self._peek_after:
+            # The peek heard the name ("REA OPEN") but the full sentence spells it as a
+            # word ("REAR OPEN NOTES…"): same command words right after it, so trust the peek.
+            words = text.split()
+            for i in (1, 2):
+                if words[i:i + len(self._peek_after)] == self._peek_after:
+                    found = [Match("name", " ".join(words[i:]))]
+                    break
         if self.state == "asleep" and any(m.kind == "stop" for m in found):
             return                     # "Raya, go to sleep" while asleep: nothing to do
         for m in found:
@@ -469,6 +479,9 @@ class WakeController:
                     # Gemini now (no audio is sent until the wake is confirmed).
                     if not self._prewoke:
                         self._prewoke = True
+                        # what followed the name, if it starts with a command word
+                        after = m.after.split()
+                        self._peek_after = after if after and after[0] in _COMMAND else []
                         self.on_event(WakeEvent("prewake", "Raya", now))
                     continue
                 self._fired.add(m.kind)
