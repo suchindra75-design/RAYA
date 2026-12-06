@@ -252,32 +252,6 @@ def _scrape_video_info(video_id: str) -> dict:
         return {}
 
 
-def _scrape_trending(region: str = "TR", max_results: int = 8) -> list[dict]:
-    if not _REQUESTS_OK:
-        return []
-    url = f"https://www.youtube.com/feed/trending?gl={region.upper()}"
-    try:
-        r    = requests.get(url, headers=HEADERS, timeout=12)
-        html = r.text
-
-        titles   = re.findall(r'"title":\{"runs":\[\{"text":"([^"]+)"\}\]', html)
-        channels = re.findall(r'"ownerText":\{"runs":\[\{"text":"([^"]+)"', html)
-
-        results, seen = [], set()
-        for i, title in enumerate(titles):
-            if title in seen or len(title) < 5:
-                continue
-            seen.add(title)
-            channel = channels[i] if i < len(channels) else "Unknown"
-            results.append({"rank": len(results) + 1, "title": title, "channel": channel})
-            if len(results) >= max_results:
-                break
-
-        return results
-    except Exception as e:
-        print(f"[YouTube] ⚠️ Trending scrape failed: {e}")
-        return []
-
 def _handle_play(parameters: dict, player) -> str:
     query = parameters.get("query", "").strip()
     if not query:
@@ -377,28 +351,41 @@ def _handle_get_info(parameters: dict, player, speak) -> str:
     return result
 
 
+_COUNTRIES = {
+    "IN": "India", "US": "the United States", "GB": "the UK", "UK": "the UK", "CA": "Canada",
+    "AU": "Australia", "AE": "the UAE", "SG": "Singapore", "DE": "Germany", "FR": "France",
+    "JP": "Japan", "KR": "South Korea", "BR": "Brazil", "TR": "Turkey", "PK": "Pakistan",
+}
+
+
+def _trending_query(region: str, topic: str) -> str:
+    """The web search that stands in for YouTube's retired Trending page."""
+    where = _COUNTRIES.get(region, region)
+    what = f"trending {topic} videos on YouTube" if topic else "top trending YouTube videos"
+    return f"{what} this week in {where}"
+
+
 def _handle_trending(parameters: dict, player, speak) -> str:
-    region = parameters.get("region", "TR").upper()
+    # YouTube retired its public Trending page (youtube.com/feed/trending), and
+    # reading it returned filler like "Try searching to get started". A web search
+    # gives what's actually trending, optionally on a topic ("AI", "Telugu songs").
+    region = (parameters.get("region") or "IN").strip().upper()
+    topic = (parameters.get("query") or "").strip()
+    query = _trending_query(region, topic)
 
     if player:
-        player.write_log(f"[YouTube] Trending: {region}")
+        player.write_log(f"[YouTube] Trending: {query}")
+    print(f"[YouTube] 📈 Trending via web search: {query!r}")
 
-    trending = _scrape_trending(region=region, max_results=8)
-    if not trending:
-        return f"Could not fetch trending videos for region {region}, sir."
-
-    lines  = [f"Top trending videos in {region}:"]
-    lines += [f"{v['rank']}. {v['title']} — {v['channel']}" for v in trending]
-    result = "\n".join(lines)
-
-    if speak:
-        top3   = trending[:3]
-        spoken = "Here are the top trending videos, sir. " + ". ".join(
-            f"Number {v['rank']}: {v['title']} by {v['channel']}" for v in top3
-        )
-        speak(spoken)
-
-    return result
+    try:
+        from actions.web_search import _search
+        found = (_search(query) or "").strip()
+    except Exception as e:
+        print(f"[YouTube] ⚠️ Trending search failed: {e}")
+        found = ""
+    if not found:
+        return "I couldn't find what's trending on YouTube right now."
+    return f"What's trending on YouTube ({topic or 'all topics'}, {_COUNTRIES.get(region, region)}), from a web search:\n{found}"
 
 _ACTION_MAP = {
     "play":      _handle_play,
