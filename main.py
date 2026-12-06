@@ -1229,6 +1229,7 @@ class RayaLive:
                     result = "Wake words are off, so Raya is always listening."
                 elif mode == "sleep":
                     self._sleep_after_reply = True
+                    self._sleep_asked_at = time.monotonic()
                     result = "Going to sleep after this reply. Say a very short goodbye."
                 elif mode == "normal":
                     self.wake.end_listen_all()
@@ -1407,9 +1408,10 @@ class RayaLive:
         while True:
             await asyncio.sleep(0.5)
             now = time.monotonic()
-            if self._sleep_after_reply and not self._is_speaking and not self._awaiting_reply \
-                    and now - self._speaking_ended > 1.0:
-                self._sleeping = True
+            if self._sleep_after_reply and ((not self._is_speaking and not self._awaiting_reply
+                                             and now - self._speaking_ended > 1.0)
+                                            or now - getattr(self, "_sleep_asked_at", now) > 8.0):
+                self._sleeping = True                    # after the goodbye — or 8 s at most
             if self._sleeping:
                 raise _GoToSleep()
             w = self.wake

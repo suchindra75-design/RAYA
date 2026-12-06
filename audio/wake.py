@@ -78,7 +78,7 @@ _NAME_KEYS = {"RAIA", "RIA", "RAA", "RAIAR", "RAIER", "RAIL", "NIA", "RA", "RAI"
 # "okay Raya" run together: O KAYAH, A CAIAH, A CAYRA → K/C + this key
 _OKAY_MERGED = {"AIA", "AIRA", "AIAR", "ADIA", "ARIA", "ADIAR", "ADIA"}
 _WAKE_UP = re.compile(r"\b(WAKE|WIG|WAG|WEAK|WEEK|QUICK|WALK)\s?UP")
-_STOP = re.compile(r"\b(STOP|STOPPED|STOB|STOCK)\s+LISTEN|\bGO\s?TO\s+SLEEP|\bGOTE\s+TO\s+SLEEP|\bASLEEP\b")
+_STOP = re.compile(r"\b(STOP|STOPPED|STOB|STOCK)\s+LISTEN|\bGO\s?(?:TO|TOO|TOE)\s+SLEEP|\bGOTE\s+TO\s+SLEEP|\bASLEEP\b")
 _LISTEN_ALL = re.compile(r"\bLISTEN(ED|S)?\s+(TO|THROUGH)\s+EVERYTHING|\bTO\s+EVERYTHING\b")
 _BUDDY_WORDS = {"HAYBODY", "HEYBODY", "HEREBODY", "HEYBUDDY", "HAYBUDDY", "HEBUDDY", "HEBODY"}
 _BUDDY = re.compile(r"^(?:(HEY|HAY|HE|HI|A|HERE)\s?)?(BUDDY|BODY)$|^(HEY|HAY|HERE)(BUDDY|BODY)$")
