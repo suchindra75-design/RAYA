@@ -17,6 +17,7 @@ if _platform.system() == "Windows":
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
+import concurrent.futures
 import re
 import threading
 import time
@@ -716,6 +717,24 @@ def _tool_detail(name: str, args: dict) -> str:
             v = v.strip().replace("\n", " ")
             return (v[:60] + "…") if len(v) > 60 else v
     return ""
+
+
+class _WorkerPool(concurrent.futures.ThreadPoolExecutor):
+    """The asyncio loop's default worker pool (tool calls, DNS lookups, to_thread).
+    Nothing in Raya shuts it down, yet once something did and Raya couldn't
+    reconnect; so a shutdown is logged with who did it, and Raya replaces the pool."""
+
+    def shutdown(self, wait: bool = True, *, cancel_futures: bool = False) -> None:
+        stack = traceback.extract_stack(limit=12)[:-1]
+        own = any(f.name in ("_do_shutdown", "close") and f.filename.endswith(("base_events.py", "runners.py"))
+                  for f in stack)                                    # asyncio's own, at exit: fine
+        if not own:
+            print("[Raya] ⚠️ The worker pool is being shut down by:\n" + "".join(traceback.format_list(stack)))
+        super().shutdown(wait=wait, cancel_futures=cancel_futures)
+
+
+def _install_worker_pool(loop) -> None:
+    loop.set_default_executor(_WorkerPool(max_workers=32, thread_name_prefix="raya-worker"))
 
 
 class _QuickClose:
@@ -2230,6 +2249,7 @@ class RayaLive:
 
     async def run(self):
         self._loop = asyncio.get_event_loop()
+        _install_worker_pool(self._loop)
 
         # Mac control: say once at startup which macOS permissions are still off.
         if _platform.system() == "Darwin":
@@ -2389,6 +2409,13 @@ class RayaLive:
                 # exception escape the while-loop and causing asyncio.run() to
                 # start shutdown — resulting in "executor after shutdown" errors).
                 err_str = _error_text(e)
+                if "cannot schedule new futures after shutdown" in err_str:
+                    # Something shut down the loop's worker pool; without one Raya can't
+                    # even resolve Gemini's address. Give it a new pool and retry now.
+                    _install_worker_pool(self._loop)
+                    print("[Raya] The worker pool was shut down — started a new one.")
+                    self._fails = 0
+                    self._quick_reconnect = True
                 if ("is not found for API version" in err_str or "not supported for bidiGenerateContent" in err_str):
                     self._bad_models.add(model)
                     print(f"[Raya] {model} isn't available to this key — trying the next Live model.")
