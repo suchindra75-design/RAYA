@@ -84,44 +84,8 @@ Kits (pick all that are needed, at least one for act):
 Request: \"\"\"{req}\"\"\""""
 
 
-def _client():
-    from google import genai
-    from google.genai import types
-    from memory.config_manager import load_api_keys
-    # A timeout so an overloaded model can't stall a task; keep the returned
-    # client in a variable while using it (it closes itself when collected).
-    return genai.Client(api_key=load_api_keys().get("gemini_api_key", ""),
-                        http_options=types.HttpOptions(timeout=60_000))
-
-
-def _models() -> list[str]:
-    from memory.config_manager import get_agent_model, get_text_model
-    out = []
-    for m in (get_agent_model(), get_text_model(), "gemini-3.8-flash", "gemini-3.5-flash"):
-        if m and m not in out:
-            out.append(m)
-    return out
-
-
-def _generate(client, contents, config, log=print):
-    """generate_content with a fallback model when one is overloaded."""
-    last = None
-    for m in _models():
-        for attempt in range(2):
-            try:
-                return client.models.generate_content(model=m, contents=contents, config=config)
-            except Exception as e:
-                last = e
-                msg = str(e)
-                if any(c in msg for c in ("503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "overloaded",
-                                          "504", "DEADLINE", "timed out", "Timeout")):
-                    log(f"[Agent] {m} busy ({msg[:40]})")
-                    if attempt == 0 and "429" not in msg:
-                        time.sleep(1.0)
-                        continue
-                    break
-                raise
-    raise last if last else RuntimeError("no model available")
+# Model calls go through core/brain.py, which picks a model across Gemini and
+# NVIDIA and moves away from one that is out of quota, overloaded or slow.
 
 
 # ── router ────────────────────────────────────────────────────────────────────
@@ -137,13 +101,8 @@ def route(request: str, use_llm: bool = True) -> dict:
     """{'route': 'dictate'|'act', 'kits': [...]}. Falls back to keywords when the model is unavailable."""
     if use_llm:
         try:
-            from memory.config_manager import get_text_model
-            client = _client()
-            r = client.models.generate_content(
-                model=get_text_model(lite=True),
-                contents=_ROUTER.replace("{req}", request[:800]),
-                config={"response_mime_type": "application/json", "temperature": 0})
-            data = json.loads(r.text or "{}")
+            from core import brain
+            data = json.loads(brain.text("fast", _ROUTER.replace("{req}", request[:800]), json_mode=True) or "{}")
             kits = [k for k in data.get("kits", []) if k in ("apps", "computer", "web")]
             rt = data.get("route") if data.get("route") in ("dictate", "act") else "act"
             if rt == "dictate" or kits:
@@ -433,12 +392,7 @@ class ComputerAgent:
         if "apps" in kits:
             tools = _APPS_TOOLS + tools
         names = {t["name"] for t in tools}
-        client = _client()
-        config = types.GenerateContentConfig(
-            system_instruction=_SYSTEM, temperature=0.2,
-            tools=[types.Tool(function_declarations=tools)],
-            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        )
+        from core import brain
         contents: list = [types.Content(role="user", parts=[types.Part(text=f"The person's request: {goal}")])]
         if "look" in names:
             text, png = self.look()
@@ -457,7 +411,8 @@ class ComputerAgent:
                 return _report(False, "A newer request took over, so I stopped this one.", self.st.done)
             _drop_old_images(contents, keep=2)
             try:
-                resp = _generate(client, contents, config, self.log)
+                resp = brain.generate("agent", contents, system=_SYSTEM, tools=tools, temperature=0.2,
+                                      vision=True, log=self.log)
             except Exception as e:
                 return _report(False, f"I couldn't reach the model to keep working ({str(e)[:80]}).", self.st.done)
             if self.replaced:
