@@ -39,7 +39,7 @@ NVIDIA_SLOTS = {
     "nemotron_lightning": "nvidia/nemotron-3.5-lightning-30b-a3b",     # fast text
     "inkling_2_small": "thinkingmachines/inkling-2-small",             # screenshots + text
     "kimi_k3_1_pro": "moonshotai/kimi-k3.1-pro",                       # agent work, text only
-    "glm_5_3_flash": "z-ai/glm-5.3-flash",                             # fast, images
+    "glm_5_3_flash": "z-ai/glm-5.3-flash",                             # timed out in tests: key only
 }
 
 # Gemini 3 wants a signature on function calls in history; calls written by
@@ -77,16 +77,20 @@ def candidates(job: str) -> list[Candidate]:
     nv = NVIDIA_SLOTS
     nv_vision = over.get("nvidia_vision", nv["nemotron_super_vl"])
     nv_fast = over.get("nvidia_fast", nv["nemotron_lightning"])
+    # Measured on the free tier (Dec 2026): Super VL answers text, tools and
+    # screenshots in about 1-2 s; Lightning is fast but text-only and sometimes
+    # stalls; Inkling 2 Small works but takes 30-40 s with tools or images; Kimi
+    # is often queue-full (503); GLM-5.3 Flash timed out every time, so it is
+    # left out (its key slot still serves the other models).
     if job == "agent":            # screen tasks: screenshots + tool calls
-        out = [Candidate(GEMINI, get_agent_model()), Candidate(GEMINI, get_text_model()),
-               Candidate(NVIDIA, nv_vision), Candidate(NVIDIA, nv["inkling_2_small"]),
-               Candidate(NVIDIA, nv["glm_5_3_flash"]),
+        out = [Candidate(GEMINI, get_agent_model()), Candidate(NVIDIA, nv_vision),
+               Candidate(GEMINI, get_text_model()),
                Candidate(GEMINI, "gemini-3.8-flash"), Candidate(GEMINI, "gemini-3.5-flash"),
-               Candidate(NVIDIA, nv["kimi_k3_1_pro"], vision=False)]
+               Candidate(NVIDIA, nv["inkling_2_small"]), Candidate(NVIDIA, nv["kimi_k3_1_pro"], vision=False)]
     elif job == "fast":           # short text answers: routing, yes/no, tiny summaries
         out = [Candidate(GEMINI, get_text_model(lite=True), vision=False, tools=False),
+               Candidate(NVIDIA, nv_vision, vision=False, tools=False),
                Candidate(NVIDIA, nv_fast, vision=False, tools=False),
-               Candidate(NVIDIA, nv["glm_5_3_flash"], vision=False, tools=False),
                Candidate(GEMINI, get_text_model(), vision=False, tools=False)]
     else:
         raise ValueError(f"unknown job {job!r}")
