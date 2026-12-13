@@ -172,82 +172,68 @@ def build(args, work: Path):
     return lines, T, dur, user, raya
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("out")
-    ap.add_argument("--fps", type=int, default=60)
-    ap.add_argument("--size", default="1440x810")
-    ap.add_argument("--out-size", default="1920x1080")
-    ap.add_argument("--raya-voice", default="Samantha")
-    ap.add_argument("--user-voice", default="Rishi")
-    ap.add_argument("--still", type=float, default=None)
-    args = ap.parse_args()
-    W, H = (int(v) for v in args.size.split("x"))
-    OW, OH = (int(v) for v in args.out_size.split("x"))
-    out = Path(args.out).resolve()
-    out.parent.mkdir(parents=True, exist_ok=True)
+class Session:
+    """The hidden window, its fake audio and the scripted timeline, stepped one frame at a time."""
 
-    work = Path(tempfile.mkdtemp(prefix="raya-rec-"))
-    lines, T, dur, user, raya = build(args, work)
+    def __init__(self, args, work: Path):
+        self.args = args
+        self.lines, self.T, self.dur, self.user, self.raya = build(args, work)
+        W, H = (int(v) for v in args.size.split("x"))
+        self.W, self.H = W, H
+        import memory.config_manager as cm
+        import ui as U
+        import ui_face
+        import ui_stage
+        cfg = work / "api_keys.json"
+        cfg.write_text(json.dumps({"gemini_api_key": "TEST-KEY-not-real-0000000", "os_system": "mac",
+                                   "assistant_name": "Raya"}))
+        for p in (mock.patch.object(cm, "CONFIG_FILE", cfg), mock.patch.object(cm, "CONFIG_DIR", work),
+                  mock.patch.object(U, "API_FILE", cfg), mock.patch.object(U, "CONFIG_DIR", work)):
+            p.start()
+        self.clock = VClock()
+        ui_stage.time = self.clock
+        ui_face.time = self.clock
+        self.app = QApplication.instance() or QApplication(sys.argv)
+        self.app.setStyle("Fusion")
+        win = self.win = U.MainWindow("face.png")
+        win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
+        win.resize(W, H)
+        win.show()
+        j = self.j = object.__new__(U.RayaUI)
+        j._app, j._win = self.app, win
+        self.audio = FakeAudio()
+        win.audio = self.audio
+        win.stage.attach_audio(self.audio)
+        self.stage, self.face = win.stage, win.stage.face
+        self.stage._tick.stop()
+        self.face._tmr.stop()
+        for _ in range(30):
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.done: set[str] = set()
+        self.ocx = self.ocy = None
+        self.mic_spec, self.out_spec = [0.0] * BANDS, [0.0] * BANDS
+        self.was_pressed = False
+        self.t0_clock = self.clock.t
+        j.set_connection("connected")
+        j.set_wake_state("asleep")
+        j.set_state("SLEEPING")
+        self.ask_text = self.lines["ask"][0].replace("one twenty eight times seven", "128 × 7")
+        self.answer_text = "128 × 7 = 896. It's on your screen now."
+        self.t = 0.0
+        self.cursor = (0.0, 0.0, False)
 
-    import memory.config_manager as cm
-    import ui as U
-    import ui_face
-    import ui_stage
-    cfg = work / "api_keys.json"
-    cfg.write_text(json.dumps({"gemini_api_key": "TEST-KEY-not-real-0000000", "os_system": "mac",
-                               "assistant_name": "Raya"}))
-    for p in (mock.patch.object(cm, "CONFIG_FILE", cfg), mock.patch.object(cm, "CONFIG_DIR", work),
-              mock.patch.object(U, "API_FILE", cfg), mock.patch.object(U, "CONFIG_DIR", work)):
-        p.start()
-    clock = VClock()
-    ui_stage.time = clock
-    ui_face.time = clock
-
-    app = QApplication.instance() or QApplication(sys.argv)
-    app.setStyle("Fusion")
-    win = U.MainWindow("face.png")
-    win.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
-    win.resize(W, H)
-    win.show()
-    j = object.__new__(U.RayaUI)
-    j._app, j._win = app, win
-    audio = FakeAudio()
-    win.audio = audio
-    win.stage.attach_audio(audio)
-    stage, face = win.stage, win.stage.face
-    stage._tick.stop()
-    face._tmr.stop()
-    for _ in range(30):
-        app.processEvents()
-        time.sleep(0.01)
-    print(f"renderer: {face.renderer}", flush=True)
-
-    # ── timeline ──────────────────────────────────────────────────────────
-    done: set[str] = set()
-
-    def once(key: str, t: float, fn) -> None:
-        if key not in done and clock_t >= t:
-            done.add(key)
-            fn()
-
-    def words(text: str, start: float, length: float) -> str:
-        ws = text.split()
-        n = int(len(ws) * max(0.0, min(1.0, (clock_t - start) / max(0.1, length))) + 0.999)
-        return " ".join(ws[:n])
-
-    # cursor keyframes (window px): glide in, hover, drag Raya, rest, double-click
-    ocx, ocy = None, None
-
-    def face_centre():
+    def face_centre(self):
+        face = self.face
         base = face._base_radius()
         cx, cy = face.model.center(face.width(), face.height(), base)
-        o = face.mapTo(win, face.rect().topLeft())
+        o = face.mapTo(self.win, face.rect().topLeft())
         return cx + o.x(), cy + o.y()
 
-    def cursor_at(t: float) -> tuple[float, float, bool]:
-        cx, cy = ocx, ocy
-        R = face._base_radius()
+    def cursor_at(self, t: float) -> tuple[float, float, bool]:
+        """Cursor keyframes (window px): glide in, hover, pat, drag Raya, rest, double-click."""
+        T, cx, cy = self.T, self.ocx, self.ocy
+        R = self.face._base_radius()
         keys = [(0.0, cx + R * 3.2, cy + R * 2.2), (T["wake"], cx + R * 1.9, cy + R * 1.2),
                 (T["woke"] + 0.4, cx + R * 1.4, cy - R * 0.5), (T["woke"] + 1.4, cx - R * 1.6, cy - R * 0.9),
                 (T["pat"] - 0.2, cx - R * 0.2, cy - R * 0.55), (T["pat"] + 0.5, cx - R * 0.2, cy - R * 0.55),
@@ -263,21 +249,118 @@ def main() -> int:
                 return x0 + (x1 - x0) * e, y0 + (y1 - y0) * e, T["press"] <= t < T["release"]
         return keys[-1][1], keys[-1][2], False
 
-    def send_mouse(kind, x: float, y: float, pressed: bool):
-        o = face.mapTo(win, face.rect().topLeft())
+    def click_ring(self) -> float:
+        T, t = self.T, self.t
+        ring = (t - T["dbl"]) / 0.45 if 0 <= t - T["dbl"] < 0.45 else -1.0
+        if T["press"] <= t < T["press"] + 0.3:
+            ring = (t - T["press"]) / 0.3
+        if 0 <= t - T["pat"] < 0.4:
+            ring = (t - T["pat"]) / 0.4
+        return ring
+
+    def _send_mouse(self, kind, x: float, y: float, pressed: bool):
+        o = self.face.mapTo(self.win, self.face.rect().topLeft())
         local = QPointF(x - o.x(), y - o.y())
         btn = Qt.MouseButton.LeftButton if kind != QEvent.Type.MouseMove else Qt.MouseButton.NoButton
         btns = Qt.MouseButton.LeftButton if pressed else Qt.MouseButton.NoButton
-        ev = QMouseEvent(kind, local, local, btn, btns, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(face, ev)
+        QApplication.sendEvent(self.face, QMouseEvent(kind, local, local, btn, btns, Qt.KeyboardModifier.NoModifier))
+
+    def _once(self, key: str, t: float, fn) -> None:
+        if key not in self.done and self.t >= t:
+            self.done.add(key)
+            fn()
+
+    def _words(self, text: str, start: float, length: float) -> str:
+        ws = text.split()
+        n = int(len(ws) * max(0.0, min(1.0, (self.t - start) / max(0.1, length))) + 0.999)
+        return " ".join(ws[:n])
+
+    def step(self, t: float, dt: float) -> None:
+        """Advance the app to time t (seconds from the start of the script)."""
+        self.t = t
+        T, j, lines, once = self.T, self.j, self.lines, self._once
+        self.clock.t = self.t0_clock + t
+        if self.ocx is None:
+            self.ocx, self.ocy = self.face_centre()
+        mdb, self.mic_spec = meter(self.user, t, self.mic_spec)
+        odb, self.out_spec = meter(self.raya, t, self.out_spec)
+        self.audio._lv = {**self.audio._lv, "mic_db": mdb, "speech": mdb > -42, "mic_spectrum": self.mic_spec,
+                          "out_db": odb, "spectrum": self.out_spec}
+        once("woke", T["woke"], lambda: (j.set_wake_state("awake"), j.set_state("LISTENING")))
+        if T["ask"] <= t < T["think"]:
+            j.set_hearing_text(self._words(self.ask_text, T["ask"], self.dur["ask"]))
+        once("think", T["think"], lambda: (j.add_message("user", self.ask_text), j.set_state("THINKING")))
+        once("act", T["act"], lambda: j.tool_event("c1", "computer_task", "started", "Calculator · 128 × 7"))
+        once("acted", T["acted"], lambda: j.tool_event("c1", "computer_task", "done"))
+        once("answer", T["answer"], lambda: j.set_state("SPEAKING"))
+        if T["answer"] <= t < T["answered"]:
+            j.set_speaking_text(self.answer_text)          # the whole answer, so 896 is always visible
+        once("answered", T["answered"], lambda: (j.add_message("assistant", self.answer_text), j.set_state("LISTENING")))
+        once("pat_dn", T["pat"], lambda: self._send_mouse(QEvent.Type.MouseButtonPress, *self.cursor_at(t)[:2], True))
+        once("pat_up", T["pat"] + 0.08, lambda: self._send_mouse(QEvent.Type.MouseButtonRelease, *self.cursor_at(t)[:2], False))
+        once("dbl", T["dbl"], lambda: self._send_mouse(QEvent.Type.MouseButtonDblClick, *self.cursor_at(t)[:2], True))
+        if T["thanks"] <= t < T["night"]:
+            j.set_hearing_text(self._words(lines["thanks"][0], T["thanks"], self.dur["thanks"]))
+        once("night0", T["night"] - 0.3, lambda: (j.add_message("user", lines["thanks"][0]), j.set_state("THINKING")))
+        once("night", T["night"], lambda: j.set_state("SPEAKING"))
+        if T["night"] <= t < T["slept"]:
+            j.set_speaking_text(self._words(lines["night"][0], T["night"], self.dur["night"]))
+        once("slept", T["slept"], lambda: (j.add_message("assistant", lines["night"][0]),
+                                           j.set_wake_state("asleep"), j.set_state("SLEEPING")))
+        # the cursor really drives the face: hover, press, drag, release
+        cx_, cy_, pressed = self.cursor = self.cursor_at(t)
+        if pressed and not self.was_pressed:
+            self._send_mouse(QEvent.Type.MouseButtonPress, cx_, cy_, True)
+        elif pressed:
+            self._send_mouse(QEvent.Type.MouseMove, cx_, cy_, True)
+        elif self.was_pressed:
+            self._send_mouse(QEvent.Type.MouseButtonRelease, cx_, cy_, False)
+        else:
+            self._send_mouse(QEvent.Type.MouseMove, cx_, cy_, False)
+        self.was_pressed = pressed
+        self.app.processEvents()
+        self.stage._refresh()
+        self.face.advance(dt)
+        self.face.update()
+
+    def grab(self, scale: float = 2.0) -> QImage:
+        """The window rendered at `scale`× (a hidden window has no Retina screen, so grab() would be 1×)."""
+        img = QImage(int(self.W * scale), int(self.H * scale), QImage.Format.Format_ARGB32_Premultiplied)
+        img.setDevicePixelRatio(scale)
+        img.fill(QColor(0, 0, 0))
+        p = QPainter(img)
+        self.win.render(p)
+        p.end()
+        img.setDevicePixelRatio(1.0)
+        return img
+
+    def voices(self) -> np.ndarray:
+        return np.clip(self.user + self.raya, -1, 1)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out")
+    ap.add_argument("--fps", type=int, default=60)
+    ap.add_argument("--size", default="1440x810")
+    ap.add_argument("--out-size", default="1920x1080")
+    ap.add_argument("--raya-voice", default="Samantha")
+    ap.add_argument("--user-voice", default="Rishi")
+    ap.add_argument("--still", type=float, default=None)
+    args = ap.parse_args()
+    OW, OH = (int(v) for v in args.out_size.split("x"))
+    out = Path(args.out).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix="raya-rec-"))
+    S = Session(args, work)
+    print(f"renderer: {S.face.renderer}", flush=True)
 
     ff = None
     if args.still is None:
         audio_wav = work / "voices.wav"
-        mix = np.clip(user + raya, -1, 1)
         with wave.open(str(audio_wav), "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
-            w.writeframes((mix * 32767).astype(np.int16).tobytes())
+            w.writeframes((S.voices() * 32767).astype(np.int16).tobytes())
         ff = subprocess.Popen(
             ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{OW}x{OH}",
              "-r", str(args.fps), "-i", "-", "-i", str(audio_wav), "-map", "0:v", "-map", "1:a",
@@ -285,78 +368,20 @@ def main() -> int:
              "-c:a", "aac", "-b:a", "160k", "-shortest", str(out)], stdin=subprocess.PIPE)
 
     dt = 1.0 / args.fps
-    n = int(T["end"] * args.fps)
-    mic_spec, out_spec = [0.0] * BANDS, [0.0] * BANDS
-    was_pressed = False
+    n = int(S.T["end"] * args.fps)
     start = time.monotonic()
-    t0_clock = clock.t
-    j.set_connection("connected")
-    j.set_wake_state("asleep")
-    j.set_state("SLEEPING")
-    ask_text = lines["ask"][0].replace("one twenty eight times seven", "128 × 7")
-    answer_text = "128 × 7 = 896. It's on your screen now."
     frames = [int(args.still * args.fps)] if args.still is not None else range(n)
     for fi in range(max(frames) + 1):
-        clock_t = fi * dt
-        clock.t = t0_clock + clock_t
-        if ocx is None:
-            ocx, ocy = face_centre()
-        # audio levels
-        mdb, mic_spec = meter(user, clock_t, mic_spec)
-        odb, out_spec = meter(raya, clock_t, out_spec)
-        audio._lv = {**audio._lv, "mic_db": mdb, "speech": mdb > -42, "mic_spectrum": mic_spec,
-                     "out_db": odb, "spectrum": out_spec}
-        # story
-        once("woke", T["woke"], lambda: (j.set_wake_state("awake"), j.set_state("LISTENING")))
-        if T["ask"] <= clock_t < T["think"]:
-            j.set_hearing_text(words(ask_text, T["ask"], dur["ask"]))
-        once("think", T["think"], lambda: (j.add_message("user", ask_text), j.set_state("THINKING")))
-        once("act", T["act"], lambda: j.tool_event("c1", "computer_task", "started", "Calculator · 128 × 7"))
-        once("acted", T["acted"], lambda: j.tool_event("c1", "computer_task", "done"))
-        once("answer", T["answer"], lambda: j.set_state("SPEAKING"))
-        if T["answer"] <= clock_t < T["answered"]:
-            j.set_speaking_text(answer_text)              # the whole answer, so 896 is always visible
-        once("answered", T["answered"], lambda: (j.add_message("assistant", answer_text), j.set_state("LISTENING")))
-        once("pat_dn", T["pat"], lambda: send_mouse(QEvent.Type.MouseButtonPress, *cursor_at(clock_t)[:2], True))
-        once("pat_up", T["pat"] + 0.08, lambda: send_mouse(QEvent.Type.MouseButtonRelease, *cursor_at(clock_t)[:2], False))
-        once("dbl", T["dbl"], lambda: send_mouse(QEvent.Type.MouseButtonDblClick, *cursor_at(clock_t)[:2], True))
-        if T["thanks"] <= clock_t < T["night"]:
-            j.set_hearing_text(words(lines["thanks"][0], T["thanks"], dur["thanks"]))
-        once("night0", T["night"] - 0.3, lambda: (j.add_message("user", lines["thanks"][0]), j.set_state("THINKING")))
-        once("night", T["night"], lambda: j.set_state("SPEAKING"))
-        if T["night"] <= clock_t < T["slept"]:
-            j.set_speaking_text(words(lines["night"][0], T["night"], dur["night"]))
-        once("slept", T["slept"], lambda: (j.add_message("assistant", lines["night"][0]),
-                                           j.set_wake_state("asleep"), j.set_state("SLEEPING")))
-        # the cursor really drives the face: hover, press, drag, release
-        cx_, cy_, pressed = cursor_at(clock_t)
-        if pressed and not was_pressed:
-            send_mouse(QEvent.Type.MouseButtonPress, cx_, cy_, True)
-        elif pressed:
-            send_mouse(QEvent.Type.MouseMove, cx_, cy_, True)
-        elif was_pressed:
-            send_mouse(QEvent.Type.MouseButtonRelease, cx_, cy_, False)
-        else:
-            send_mouse(QEvent.Type.MouseMove, cx_, cy_, False)
-        was_pressed = pressed
-        app.processEvents()
-        stage._refresh()
-        face.advance(dt)
-        face.update()
+        S.step(fi * dt, dt)
         if fi not in frames:
             continue
-        img = win.grab().toImage().scaled(OW, OH, Qt.AspectRatioMode.IgnoreAspectRatio,
-                                          Qt.TransformationMode.SmoothTransformation)
-        img = img.convertToFormat(QImage.Format.Format_ARGB32)
+        img = S.grab().scaled(OW, OH, Qt.AspectRatioMode.IgnoreAspectRatio,
+                              Qt.TransformationMode.SmoothTransformation).convertToFormat(QImage.Format.Format_ARGB32)
         p = QPainter(img)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        s = OW / W
-        ring = (clock_t - T["dbl"]) / 0.45 if 0 <= clock_t - T["dbl"] < 0.45 else -1.0
-        if T["press"] <= clock_t < T["press"] + 0.3:
-            ring = (clock_t - T["press"]) / 0.3
-        if 0 <= clock_t - T["pat"] < 0.4:
-            ring = (clock_t - T["pat"]) / 0.4
-        draw_cursor(p, cx_ * s, cy_ * s, s, pressed, ring)
+        s = OW / S.W
+        cx_, cy_, pressed = S.cursor
+        draw_cursor(p, cx_ * s, cy_ * s, s, pressed, S.click_ring())
         p.end()
         if ff is None:
             img.save(str(out))
@@ -366,7 +391,7 @@ def main() -> int:
         ptr.setsize(img.sizeInBytes())
         ff.stdin.write(bytes(ptr))
         if fi % args.fps == 0:
-            print(f"  {clock_t:5.1f}s / {T['end']:.1f}s  ({time.monotonic() - start:.0f}s elapsed)", flush=True)
+            print(f"  {fi * dt:5.1f}s / {S.T['end']:.1f}s  ({time.monotonic() - start:.0f}s elapsed)", flush=True)
     ff.stdin.close()
     rc = ff.wait()
     print(f"{'wrote' if rc == 0 else 'ffmpeg failed:'} {out}")

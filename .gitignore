@@ -25,3 +25,4 @@ config/.*.lock
 docs/portfolio/*.mp4
 docs/portfolio/*.png
 docs/portfolio/*.gif
+docs/portfolio/*.cues.json
