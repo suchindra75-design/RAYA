@@ -34,7 +34,7 @@ from PyQt6.QtWidgets import (
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar,
 )
 from ui_theme import (C, UIFont, reduce_motion, fade_in, qcol, Chip, ToastHost, button, caps,
-                      label)                                    # Graphite & Silver design system
+                      label)                                    # Twilight design system
 from ui_stage import VoiceStage
 from ui_conversation import ConversationPanel
 
@@ -76,11 +76,12 @@ DEFAULT_UI_COLOR = _PALETTE_DEFAULTS["PRI"]
 
 
 def apply_ui_accent(accent_hex: str) -> bool:
-    """Tint the silver accent toward the chosen hue, keeping it low-saturation.
+    """Turn the accent family toward the chosen hue.
 
-    Graphite & Silver keeps its neutrals fixed; only the accent family (PRI,
-    PRI_DIM, PRI_GHO, BORDER_B) picks up a subtle tint. Saturation is capped
-    so no choice can turn the UI neon. Grey or the old cyan default = pure silver.
+    Twilight keeps its indigo surfaces and status colours fixed; only the accent
+    family (PRI, PRI_DIM, PRI_GHO, BORDER_B) takes the chosen hue, at a capped
+    saturation so it stays soft next to the status colours. A grey choice or the
+    old cyan default keeps the lavender default.
     """
     import colorsys
 
@@ -92,7 +93,7 @@ def apply_ui_accent(accent_hex: str) -> bool:
     except ValueError:
         return False
 
-    for k, v in _PALETTE_DEFAULTS.items():          # start from pure graphite
+    for k, v in _PALETTE_DEFAULTS.items():          # start from the default palette
         setattr(C, k, v)
     r, g, b = (int(accent_hex[i:i + 2], 16) / 255 for i in (1, 3, 5))
     h, s, _v = colorsys.rgb_to_hsv(r, g, b)
@@ -104,10 +105,10 @@ def apply_ui_accent(accent_hex: str) -> bool:
         rr, gg, bb = colorsys.hsv_to_rgb(h, min(s, sat_cap), v0)
         setattr(C, key, "#{:02x}{:02x}{:02x}".format(int(rr * 255 + .5), int(gg * 255 + .5), int(bb * 255 + .5)))
 
-    tint("PRI", 0.08)
-    tint("PRI_DIM", 0.07)
-    tint("PRI_GHO", 0.12)
-    tint("BORDER_B", 0.06)
+    tint("PRI", 0.40)
+    tint("PRI_DIM", 0.40)
+    tint("PRI_GHO", 0.45)
+    tint("BORDER_B", 0.35)
     return True
 
 
@@ -1443,7 +1444,7 @@ class MainWindow(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
-        # Stage: what Raya is doing (3D orb, title, caption, mic dock)
+        # Stage: what Raya is doing (her animated character, title, caption, mic dock)
         self.stage = VoiceStage(self._assistant_name)
         self.stage.mute_toggled.connect(self._set_muted)
         self.stage.interrupt_requested.connect(self._do_interrupt)

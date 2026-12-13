@@ -6,14 +6,14 @@ API key) through a scripted conversation with spoken lines from macOS `say`,
 renders every frame at a fixed 60 fps step so the motion is perfectly smooth,
 and muxes the voices in:
 
-  asleep → "Okay Raya" → wakes with the hello gesture → hover and spin the orb
+  asleep → "Okay Raya" → wakes and waves → a pat (hearts) and a stretchy drag
   → "Open Calculator and work out 128 times 7" (listening) → thinking
-  → working on the screen → speaking the answer → a double-click hello
+  → working on her holographic screen → says "128 × 7 = 896" → a double-click wave
   → "Thanks Raya, goodnight" → back to sleep
 
 Run (about 3–4 minutes on an Intel Mac):
 
-    ../../../.venv/bin/python tools/record_ui.py docs/portfolio/raya-orb-demo.mp4
+    ../../../.venv/bin/python tools/record_ui.py docs/portfolio/raya-face-demo.mp4
 
 Options: --fps 60  --size 1440x810  --out-size 1920x1080  --raya-voice Samantha
 --user-voice Rishi  --still 12.5 (save one PNG at that second instead of a video).
@@ -140,7 +140,8 @@ def build(args, work: Path):
     lines = {
         "wake": ("Okay Raya.", args.user_voice),
         "ask": ("Raya, open Calculator and work out one twenty eight times seven.", args.user_voice),
-        "answer": ("One twenty eight times seven is eight hundred ninety six. It's on your screen now.", args.raya_voice),
+        "answer": ("One hundred and twenty eight times seven equals eight hundred and ninety six. "
+                   "It's on your screen now.", args.raya_voice),
         "thanks": ("Thanks Raya. Good night.", args.user_voice),
         "night": ("Good night! Call me any time.", args.raya_voice),
     }
@@ -149,8 +150,9 @@ def build(args, work: Path):
     T = {}
     T["wake"] = 2.2
     T["woke"] = T["wake"] + dur["wake"] + 0.15
-    T["press"] = T["woke"] + 2.6
-    T["release"] = T["press"] + 0.55
+    T["pat"] = T["woke"] + 2.1
+    T["press"] = T["woke"] + 3.4
+    T["release"] = T["press"] + 0.7
     T["ask"] = T["release"] + 1.6
     T["think"] = T["ask"] + dur["ask"] + 0.25
     T["act"] = T["think"] + 1.3
@@ -190,7 +192,7 @@ def main() -> int:
 
     import memory.config_manager as cm
     import ui as U
-    import ui_orb
+    import ui_face
     import ui_stage
     cfg = work / "api_keys.json"
     cfg.write_text(json.dumps({"gemini_api_key": "TEST-KEY-not-real-0000000", "os_system": "mac",
@@ -200,7 +202,7 @@ def main() -> int:
         p.start()
     clock = VClock()
     ui_stage.time = clock
-    ui_orb.time = clock
+    ui_face.time = clock
 
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
@@ -213,13 +215,13 @@ def main() -> int:
     audio = FakeAudio()
     win.audio = audio
     win.stage.attach_audio(audio)
-    stage, orb = win.stage, win.stage.orb
+    stage, face = win.stage, win.stage.face
     stage._tick.stop()
-    orb._tmr.stop()
+    face._tmr.stop()
     for _ in range(30):
         app.processEvents()
         time.sleep(0.01)
-    print(f"renderer: {orb.renderer}", flush=True)
+    print(f"renderer: {face.renderer}", flush=True)
 
     # ── timeline ──────────────────────────────────────────────────────────
     done: set[str] = set()
@@ -234,22 +236,23 @@ def main() -> int:
         n = int(len(ws) * max(0.0, min(1.0, (clock_t - start) / max(0.1, length))) + 0.999)
         return " ".join(ws[:n])
 
-    # cursor keyframes (window px): glide in, hover, drag across the orb, rest, double-click
+    # cursor keyframes (window px): glide in, hover, drag Raya, rest, double-click
     ocx, ocy = None, None
 
-    def orb_centre():
-        base = orb._base_radius()
-        cx, cy = orb.model.center(orb.width(), orb.height(), base)
-        o = orb.mapTo(win, orb.rect().topLeft())
+    def face_centre():
+        base = face._base_radius()
+        cx, cy = face.model.center(face.width(), face.height(), base)
+        o = face.mapTo(win, face.rect().topLeft())
         return cx + o.x(), cy + o.y()
 
     def cursor_at(t: float) -> tuple[float, float, bool]:
         cx, cy = ocx, ocy
-        R = orb._base_radius()
+        R = face._base_radius()
         keys = [(0.0, cx + R * 3.2, cy + R * 2.2), (T["wake"], cx + R * 1.9, cy + R * 1.2),
-                (T["woke"] + 0.4, cx + R * 1.4, cy - R * 0.5), (T["woke"] + 1.4, cx - R * 0.9, cy - R * 0.6),
-                (T["press"] - 0.25, cx - R * 0.45, cy + R * 0.15), (T["press"], cx - R * 0.45, cy + R * 0.15),
-                (T["release"], cx + R * 0.75, cy - R * 0.05), (T["ask"], cx + R * 2.3, cy + R * 1.6),
+                (T["woke"] + 0.4, cx + R * 1.4, cy - R * 0.5), (T["woke"] + 1.4, cx - R * 1.6, cy - R * 0.9),
+                (T["pat"] - 0.2, cx - R * 0.2, cy - R * 0.55), (T["pat"] + 0.5, cx - R * 0.2, cy - R * 0.55),
+                (T["press"] - 0.25, cx + R * 0.1, cy + R * 0.1), (T["press"], cx + R * 0.1, cy + R * 0.1),
+                (T["release"], cx + R * 1.0, cy - R * 0.45), (T["ask"], cx + R * 2.3, cy + R * 1.6),
                 (T["answered"] - 0.2, cx + R * 2.2, cy + R * 1.5), (T["dbl"] - 0.15, cx + R * 0.2, cy + R * 0.25),
                 (T["dbl"] + 0.8, cx + R * 0.2, cy + R * 0.25), (T["thanks"], cx + R * 2.6, cy + R * 1.9),
                 (T["end"] + 1, cx + R * 2.6, cy + R * 1.9)]
@@ -261,12 +264,12 @@ def main() -> int:
         return keys[-1][1], keys[-1][2], False
 
     def send_mouse(kind, x: float, y: float, pressed: bool):
-        o = orb.mapTo(win, orb.rect().topLeft())
+        o = face.mapTo(win, face.rect().topLeft())
         local = QPointF(x - o.x(), y - o.y())
         btn = Qt.MouseButton.LeftButton if kind != QEvent.Type.MouseMove else Qt.MouseButton.NoButton
         btns = Qt.MouseButton.LeftButton if pressed else Qt.MouseButton.NoButton
         ev = QMouseEvent(kind, local, local, btn, btns, Qt.KeyboardModifier.NoModifier)
-        QApplication.sendEvent(orb, ev)
+        QApplication.sendEvent(face, ev)
 
     ff = None
     if args.still is None:
@@ -291,13 +294,13 @@ def main() -> int:
     j.set_wake_state("asleep")
     j.set_state("SLEEPING")
     ask_text = lines["ask"][0].replace("one twenty eight times seven", "128 × 7")
-    answer_text = "128 × 7 is 896. It's on your screen now."
+    answer_text = "128 × 7 = 896. It's on your screen now."
     frames = [int(args.still * args.fps)] if args.still is not None else range(n)
     for fi in range(max(frames) + 1):
         clock_t = fi * dt
         clock.t = t0_clock + clock_t
         if ocx is None:
-            ocx, ocy = orb_centre()
+            ocx, ocy = face_centre()
         # audio levels
         mdb, mic_spec = meter(user, clock_t, mic_spec)
         odb, out_spec = meter(raya, clock_t, out_spec)
@@ -312,8 +315,10 @@ def main() -> int:
         once("acted", T["acted"], lambda: j.tool_event("c1", "computer_task", "done"))
         once("answer", T["answer"], lambda: j.set_state("SPEAKING"))
         if T["answer"] <= clock_t < T["answered"]:
-            j.set_speaking_text(words(answer_text, T["answer"], dur["answer"]))
+            j.set_speaking_text(answer_text)              # the whole answer, so 896 is always visible
         once("answered", T["answered"], lambda: (j.add_message("assistant", answer_text), j.set_state("LISTENING")))
+        once("pat_dn", T["pat"], lambda: send_mouse(QEvent.Type.MouseButtonPress, *cursor_at(clock_t)[:2], True))
+        once("pat_up", T["pat"] + 0.08, lambda: send_mouse(QEvent.Type.MouseButtonRelease, *cursor_at(clock_t)[:2], False))
         once("dbl", T["dbl"], lambda: send_mouse(QEvent.Type.MouseButtonDblClick, *cursor_at(clock_t)[:2], True))
         if T["thanks"] <= clock_t < T["night"]:
             j.set_hearing_text(words(lines["thanks"][0], T["thanks"], dur["thanks"]))
@@ -323,7 +328,7 @@ def main() -> int:
             j.set_speaking_text(words(lines["night"][0], T["night"], dur["night"]))
         once("slept", T["slept"], lambda: (j.add_message("assistant", lines["night"][0]),
                                            j.set_wake_state("asleep"), j.set_state("SLEEPING")))
-        # the cursor really drives the orb: hover, press, drag, release
+        # the cursor really drives the face: hover, press, drag, release
         cx_, cy_, pressed = cursor_at(clock_t)
         if pressed and not was_pressed:
             send_mouse(QEvent.Type.MouseButtonPress, cx_, cy_, True)
@@ -336,8 +341,8 @@ def main() -> int:
         was_pressed = pressed
         app.processEvents()
         stage._refresh()
-        orb.advance(dt)
-        orb.update()
+        face.advance(dt)
+        face.update()
         if fi not in frames:
             continue
         img = win.grab().toImage().scaled(OW, OH, Qt.AspectRatioMode.IgnoreAspectRatio,
@@ -349,6 +354,8 @@ def main() -> int:
         ring = (clock_t - T["dbl"]) / 0.45 if 0 <= clock_t - T["dbl"] < 0.45 else -1.0
         if T["press"] <= clock_t < T["press"] + 0.3:
             ring = (clock_t - T["press"]) / 0.3
+        if 0 <= clock_t - T["pat"] < 0.4:
+            ring = (clock_t - T["pat"]) / 0.4
         draw_cursor(p, cx_ * s, cy_ * s, s, pressed, ring)
         p.end()
         if ff is None:

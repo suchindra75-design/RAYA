@@ -1,20 +1,20 @@
 """
-ui_stage.py — the central "stage": what Raya is doing, as a living 3D orb plus a line of words.
+ui_stage.py — the central "stage": what Raya is doing, as an animated character plus a line of words.
 
 States (all driven by real app state; nothing here is decorative-only):
-  ready       connected, mic open, nobody talking        pearl orb breathing, one slow ring
-  listening   your speech detected on the mic (VAD)       orb tightens, glows and ripples with your mic level
-  processing  Gemini is working / a tool is running       amber swirl, two fast rings
-  acting      Raya is operating your screen               emerald orb with a scan line
-  speaking    Raya audio is playing                       orb and rings pulse with Raya's voice spectrum
-  muted       microphone muted                            graphite, still
-  connecting  connecting / reconnecting to Gemini         slow pulse
-  asleep      waiting for the wake word                   small dim ember
-  error       something needs attention                   red tremor + one action
+  ready       connected, mic open, nobody talking        Raya floats, smiles, blinks, follows your cursor
+  listening   your speech detected on the mic (VAD)       hand cupped by her ear, sound arcs follow your mic
+  processing  Gemini is working / a tool is running       looks up, hand on chin, thought bubble
+  acting      Raya is operating your screen               taps a holographic screen beside her
+  speaking    Raya audio is playing                       mouth moves with her voice, hands gesture
+  muted       microphone muted                            hand over her mouth
+  connecting  connecting / reconnecting to Gemini         looks around, antenna pulses
+  asleep      waiting for the wake word                   eyes closed, z's float up
+  error       something needs attention                   worried brows, red antenna + one action
 
-The orb lives in ui_orb.py (OpenGL with a QPainter fallback). It fills the
-stage behind the title, caption and controls; drag spins it, double-click (or
-waking Raya) plays the hello gesture, a click wakes Raya when asleep.
+Raya lives in ui_face.py (QPainter). She fills the stage behind the title,
+caption and controls; click her to wake her (or pat her), drag her and she
+springs back, double-click (or waking up) makes her wave hello.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QFont, QLinearGradient, QPainter, QPen
 from PyQt6.QtWidgets import QAbstractButton, QHBoxLayout, QVBoxLayout, QWidget
 
-from ui_orb import SCREEN_TOOLS, make_orb_view
+from ui_face import SCREEN_TOOLS, make_face_view
 from ui_theme import C, button, label, qcol
 
 STATE_TEXT = {
@@ -36,13 +36,10 @@ STATE_TEXT = {
     "speaking":   ("Speaking", ""),
     "muted":      ("Muted", "Microphone muted. Press F4 or the mic button to unmute."),
     "connecting": ("Connecting", "Connecting to Gemini…"),
-    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”, double-tap Right Option, or click the orb. "
+    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”, double-tap Right Option, or click Raya. "
                              "Nothing leaves this Mac until then."),
     "error":      ("Something's wrong", ""),
 }
-
-_DEFAULT_ACCENT = "#c2c7ce"     # silver: no custom accent chosen
-
 
 class MicButton(QAbstractButton):
     """Round microphone button. Checked = muted."""
@@ -68,7 +65,7 @@ class MicButton(QAbstractButton):
         muted = self.isChecked()
         r = QRectF(2, 2, self.width() - 4, self.height() - 4)
         g = QLinearGradient(0, 0, 0, self.height())
-        g.setColorAt(0, qcol(C.HOVER if self._hover else "#26292E")); g.setColorAt(1, qcol(C.PANEL))
+        g.setColorAt(0, qcol(C.HOVER if self._hover else C.PANEL2)); g.setColorAt(1, qcol(C.PANEL))
         p.setBrush(g)
         ring = C.RED if muted else (C.PRI if self.level > 0.05 else C.BORDER_B)
         p.setPen(QPen(qcol(ring, 220), 1.4 + (0 if muted else 1.6 * self.level)))
@@ -111,13 +108,11 @@ class VoiceStage(QWidget):
         self.audio = None
         self.speech_seen_at = 0.0       # last time VAD heard speech
 
-        # the orb fills the stage; everything else sits on top of it
-        self.orb = make_orb_view(self)
-        self.orb.level_source = self._levels
-        self.orb.wake_requested.connect(self.wake_requested.emit)
-        if hasattr(self.orb, "failed"):
-            self.orb.failed.connect(self._orb_failed)
-        self.orb.lower()
+        # Raya (the character) fills the stage; everything else sits on top of her scene
+        self.face = make_face_view(self)
+        self.face.level_source = self._levels
+        self.face.wake_requested.connect(self.wake_requested.emit)
+        self.face.lower()
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 22, 28, 18)
@@ -126,8 +121,8 @@ class VoiceStage(QWidget):
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(self.title)
-        lay.addStretch(1)               # the orb shows through here
-        self.caption = label("", 13, C.TEXT_MED, wrap=True)
+        lay.addStretch(1)               # Raya shows through here
+        self.caption = label("", 13, C.TEXT, wrap=True)
         self.caption.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.caption.setMaximumHeight(60)
         self.caption.setMinimumHeight(40)
@@ -152,7 +147,7 @@ class VoiceStage(QWidget):
         dock.addWidget(self.interrupt_btn); dock.addWidget(self.mic); dock.addWidget(self._spacer)
         dock.addStretch()
         lay.addLayout(dock)
-        self.hint = label("F4 mutes  ·  Esc interrupts  ·  drag the orb to spin it  ·  ⌘, settings", 10.5, C.TEXT_DIM)
+        self.hint = label("F4 mutes  ·  Esc interrupts  ·  click or drag Raya  ·  ⌘, settings", 10.5, C.TEXT_DIM)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(self.hint)
@@ -166,7 +161,7 @@ class VoiceStage(QWidget):
 
     def attach_audio(self, engine) -> None:
         self.audio = engine
-        self.orb.audio = engine
+        self.face.audio = engine
 
     def set_backend_state(self, state: str) -> None:
         """LISTENING | THINKING | PROCESSING | SPEAKING | SLEEPING | INITIALISING"""
@@ -193,7 +188,7 @@ class VoiceStage(QWidget):
         self._refresh()
 
     def set_tool_state(self, call_id: str, tool: str, status: str) -> None:
-        """Tool progress: screen tools that are running switch the orb to its 'acting' look."""
+        """Tool progress: screen tools that are running show Raya working on her holographic screen."""
         if tool in SCREEN_TOOLS and status == "started":
             self._screen_calls.add(call_id)
         else:
@@ -229,7 +224,7 @@ class VoiceStage(QWidget):
 
     def set_name(self, name: str) -> None:
         self._name = name
-        self.orb.setAccessibleName(name)
+        self.face.setAccessibleName(name)
         self._refresh()
 
     def set_wake_state(self, state: str) -> None:
@@ -240,8 +235,8 @@ class VoiceStage(QWidget):
         self._refresh()
 
     def greet(self) -> None:
-        """Play the hello gesture: a hop, a little wave and a ripple."""
-        self.orb.model.greet()
+        """Play the hello gesture: Raya waves."""
+        self.face.model.greet()
 
     @property
     def visual_state(self) -> str:
@@ -249,23 +244,9 @@ class VoiceStage(QWidget):
 
     # ── internals ────────────────────────────────────────────────────────
 
-    def _orb_failed(self, why: str) -> None:
-        """OpenGL didn't work on this machine: swap in the QPainter orb."""
-        from ui_orb import OrbPainterView
-        old = self.orb
-        self.orb = OrbPainterView(self)
-        self.orb.model = old.model
-        self.orb.audio, self.orb.level_source = old.audio, old.level_source
-        self.orb.wake_requested.connect(self.wake_requested.emit)
-        self.orb.setGeometry(self.rect())
-        self.orb.lower()
-        self.orb.show()
-        old.hide()
-        old.deleteLater()
-
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self.orb.setGeometry(self.rect())
+        self.face.setGeometry(self.rect())
 
     def _levels(self) -> tuple[float, list[float] | None]:
         lv = self.audio.levels() if self.audio is not None else None
@@ -310,7 +291,7 @@ class VoiceStage(QWidget):
     def _refresh(self):
         lv = self.audio.levels() if self.audio is not None else None
         if lv and lv.get("speech"):
-            self.speech_seen_at = time.monotonic()    # also here, so it works without the orb timer
+            self.speech_seen_at = time.monotonic()    # also here, so it works without the face timer
         st = self._derive()
         if st != "processing":
             self._proc_since = 0.0
@@ -322,9 +303,9 @@ class VoiceStage(QWidget):
             if now - self._proc_since < self.PROCESSING_HOLD_S:
                 st = self._vstate                 # keep the current look until it's clearly thinking
         self._vstate = st
-        model = self.orb.model
+        model = self.face.model
         model.set_state(st)
-        model.accent = C.PRI if C.PRI.lower() != _DEFAULT_ACCENT else None
+        model.activity = self._activity if st == "acting" else ""
         title, cap = STATE_TEXT[st]
         if st == "ready":
             title = self._name
@@ -347,7 +328,7 @@ class VoiceStage(QWidget):
             cap = f"“{self._hearing_caption}”"
         if self.title.text() != title:
             self.title.setText(title)
-            self.orb.setAccessibleDescription(f"{title}. {cap}")
+            self.face.setAccessibleDescription(f"{title}. {cap}")
         if self.caption.text() != cap:
             self.caption.setText(cap)
         self.title.setStyleSheet(f"color: {C.RED if st == 'error' else C.TEXT}; background: transparent;")

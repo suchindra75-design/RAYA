@@ -296,19 +296,19 @@ class StatusTests(UITestBase):
         self.assertTrue(self.w.convo.isVisible())
 
 
-class OrbTests(UITestBase):
-    """The 3D orb on the stage: looks follow app state, gestures, clicks, frame cost."""
+class FaceTests(UITestBase):
+    """Raya's character on the stage: poses follow app state, gestures, clicks, frame cost."""
 
-    def test_screen_tools_show_the_acting_look(self):
+    def test_screen_tools_show_the_acting_pose(self):
         self.j.set_state("LISTENING"); pump(30)
         self.j.tool_event("c1", "computer_task", "started", "Open Calculator")
         self.assertTrue(wait_for(lambda: self.w.stage.visual_state == "acting", 2))
         self.assertEqual(self.w.stage.title.text(), "On your screen")
-        self.assertEqual(self.w.stage.orb.model.state, "acting")
+        self.assertEqual(self.w.stage.face.model.state, "acting")
+        self.assertIn("Open Calculator", self.w.stage.face.model.activity)
         self.j.tool_event("c1", "computer_task", "done")
         self.assertTrue(wait_for(lambda: self.w.stage.visual_state != "acting", 2))
-        # other tools only show "thinking"
-        self.j.set_state("THINKING")
+        self.j.set_state("THINKING")                       # other tools only show "thinking"
         self.j.tool_event("c2", "web_search", "started", "q")
         self.assertTrue(wait_for(lambda: self.w.stage.visual_state == "processing", 2))
 
@@ -321,95 +321,81 @@ class OrbTests(UITestBase):
         self.j.set_state("SPEAKING"); pump(30)
         self.assertNotIn("processing", seen)
         self.assertEqual(self.w.stage.visual_state, "speaking")
-        self.j.set_state("THINKING")          # a real think shows after the hold
+        self.j.set_state("THINKING")                       # a real think shows after the hold
         self.assertTrue(wait_for(lambda: self.w.stage.visual_state == "processing", 1.5))
 
-    def test_waking_up_plays_the_hello_gesture(self):
-        m = self.w.stage.orb.model
+    def test_waking_up_waves_hello(self):
+        m = self.w.stage.face.model
         self.j.set_wake_state("asleep"); self.j.set_state("SLEEPING"); pump(30)
         self.assertEqual(self.w.stage.visual_state, "asleep")
         self.assertLess(m.greet_t, 0)
         self.j.set_wake_state("awake"); pump(30)
         self.assertGreaterEqual(m.greet_t, 0)
 
-    def test_click_on_sleeping_orb_wakes_raya(self):
+    def _click_face(self):
         from PyQt6.QtCore import QPoint, Qt as QtNS
         from PyQt6.QtTest import QTest
+        face = self.w.stage.face
+        cx, cy = face.model.center(face.width(), face.height(), face._base_radius())
+        QTest.mouseClick(face, QtNS.MouseButton.LeftButton, pos=QPoint(int(cx), int(cy)))
+        pump(30)
+
+    def test_click_wakes_raya_when_asleep_and_pats_her_when_awake(self):
         woke = []
         self.j.on_wake_toggle = lambda: woke.append(1)
         self.j.set_wake_state("asleep"); self.j.set_state("SLEEPING"); pump(50)
-        orb = self.w.stage.orb
-        m = orb.model
-        cx, cy = m.center(orb.width(), orb.height(), orb._base_radius())
-        QTest.mouseClick(orb, QtNS.MouseButton.LeftButton, pos=QPoint(int(cx), int(cy)))
-        pump(30)
+        self._click_face()
         self.assertEqual(woke, [1])
-        # a click while awake does not put Raya to sleep
         self.j.set_wake_state("awake"); self.j.set_state("LISTENING"); pump(30)
-        QTest.mouseClick(orb, QtNS.MouseButton.LeftButton, pos=QPoint(int(cx), int(cy)))
-        pump(30)
-        self.assertEqual(woke, [1])
+        self._click_face()
+        self.assertEqual(woke, [1])                        # a click while awake never puts her to sleep
+        self.assertGreaterEqual(self.w.stage.face.model.pat_t, 0)
 
-    def test_model_eases_greets_and_respects_reduce_motion(self):
-        from ui_orb import GREET_S, LOOKS, OrbModel
-        m = OrbModel()
+    def test_model_poses_gestures_and_reduce_motion(self):
+        from ui_face import GREET_S, POSES, FaceModel
+        m = FaceModel()
         m.set_state("speaking")
-        for _ in range(120):
-            m.step(1 / 60)
-        self.assertAlmostEqual(m.v("glow"), LOOKS["speaking"]["glow"], places=2)
         m.feed(0.9, [0.8] * 24)
-        for _ in range(30):
+        for _ in range(90):
             m.step(1 / 60)
-        self.assertGreater(m.level, 0.5)
-        self.assertTrue(m.particles(400, 300, 120))
+        self.assertAlmostEqual(m.ex["smile"], POSES["speaking"]["smile"], places=2)
+        self.assertGreater(m.mouth, 0.5)                   # mouth opens with her voice
+        m.set_state("asleep")
+        for _ in range(90):
+            m.step(1 / 60)
+        self.assertLess(m.ex["eye_open"], 0.05)
+        m.set_state("ready")
         m.greet()
-        squashed = False
+        waved = False
         for _ in range(int(GREET_S * 60) + 10):
             m.step(1 / 60)
-            squashed |= m.squash() != (1.0, 1.0)
-        self.assertTrue(squashed)
+            waved |= abs(m.wave_angle()) > 0.2
+        self.assertTrue(waved)
         self.assertLess(m.greet_t, 0)
-        self.assertEqual(m.squash(), (1.0, 1.0))
-        m.drag_by(50.0, 50.0, 0.001)          # a wild flick is capped
-        self.assertLessEqual(max(abs(m.vyaw), abs(m.vpitch)), 6.0)
-        m.vyaw = m.vpitch = 0.0
-        m.reduce = True
-        flow, yaw = m.flow, m.yaw
+        self.assertEqual(m.wave_angle(), 0.0)
+        m.drag = (3.0, 3.0)                                # a wild drag is capped
         for _ in range(60):
             m.step(1 / 60)
-        self.assertEqual((m.flow, m.yaw), (flow, yaw))
-        # reduce motion: no size pulse or ripple, the hello is a glow pulse, level still shows as light
-        self.assertEqual(m.radius(100), 100 * m.v("size"))
+        self.assertLessEqual(abs(m.stretch[0].x), 0.6)
+        m.drag = None
+        m.reduce = True
         m.greet()
-        for _ in range(8):
-            m.step(0.1)
-        self.assertEqual(m.ripple(), -1.0)
-        self.assertEqual(m.squash(), (1.0, 1.0))
-        self.assertGreater(m.pulse(), 0.5)
-        self.assertEqual(m.shape_bands(), [0.0, 0.0, 0.0])
+        for _ in range(10):
+            m.step(0.05)
+            self.assertEqual(m.squash(), (1.0, 1.0))
+            self.assertEqual(m.wave_angle(), 0.0)
+        self.assertGreater(m.happy(), 0.5)                 # the hello still shows, as a happy face
 
-    def test_colour_changes_never_pass_through_thinking_amber(self):
-        import math
-        from ui_orb import LOOKS, _in_amber, _rgb, hue_path, to_oklch
-        for a in LOOKS:
-            for b in LOOKS:
-                if "processing" in (a, b) or a == b:
-                    continue
-                ha, hb = (to_oklch(_rgb(LOOKS[x]["c2"]))[2] for x in (a, b))
-                d = hue_path(ha, hb)
-                if not (_in_amber(ha) or _in_amber(hb)):
-                    self.assertFalse(any(_in_amber(ha + d * u / 20) for u in range(1, 20)), (a, b, math.degrees(d)))
-
-    def test_painter_frame_is_cheap(self):
-        orb = self.w.stage.orb
-        self.assertEqual(orb.renderer, "painter")          # offscreen test run: no OpenGL
+    def test_frame_is_cheap(self):
+        face = self.w.stage.face
         self.j.set_state("SPEAKING")
-        orb.model.greet()
-        worst = 0.0
+        face.model.greet()
+        face.repaint()                                     # first frame builds the cached background
+        times = []
         for _ in range(20):
-            orb.repaint()
-            worst = max(worst, orb.frame_ms())
-        self.assertLess(worst, 25, f"orb frame took {worst:.1f} ms")
+            face.repaint()
+            times.append(face.frame_ms())
+        self.assertLess(max(times), 25, f"face frame took {max(times):.1f} ms")
 
 
 @unittest.skipUnless(HAVE_SAY, "needs macOS say")

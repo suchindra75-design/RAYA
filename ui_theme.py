@@ -1,5 +1,5 @@
 """
-ui_theme.py — Graphite & Silver design system for Raya.
+ui_theme.py — Twilight design system for Raya (deep indigo, lavender, vivid status colours).
 
 One place for tokens, type roles, motion helpers and the small components every
 screen shares (chip, buttons, toggle, segmented control, level meter, toast).
@@ -27,43 +27,44 @@ _OS = platform.system()
 
 
 class C:
-    """Graphite & Silver tokens. Names are kept from the original theme."""
+    """Twilight tokens: deep indigo surfaces, lavender text, vivid status colours.
+    (Names are kept from the original theme.)"""
     # surfaces
-    BG        = "#101113"     # window background
-    DARK      = "#15171A"     # status bar, deep panels
-    PANEL     = "#191B1F"     # secondary background (sidebar)
-    PANEL2    = "#22252A"     # elevated surfaces
-    BAR_BG    = "#22252A"
-    INPUT     = "#141518"     # text fields
-    HOVER     = "#2A2D33"
-    GLASS     = "rgba(34, 37, 42, 240)"   # sheets: elevated surface at 94 %
-    SCRIM     = "rgba(8, 9, 10, 150)"     # dims what's behind a modal sheet
+    BG        = "#161230"     # window background
+    DARK      = "#110E27"     # status bar, deep panels
+    PANEL     = "#1D1840"     # secondary background (sidebar)
+    PANEL2    = "#28215A"     # elevated surfaces
+    BAR_BG    = "#28215A"
+    INPUT     = "#130F2C"     # text fields
+    HOVER     = "#342B6E"
+    GLASS     = "rgba(40, 33, 90, 242)"   # sheets: elevated surface at 95 %
+    SCRIM     = "rgba(8, 6, 22, 150)"     # dims what's behind a modal sheet
     # lines
-    BORDER    = "#30343A"
-    BORDER_A  = "#34383F"
-    BORDER_B  = "#454A52"
-    # accent (silver)
-    PRI       = "#C2C7CE"
-    PRI_DIM   = "#7E838B"
-    PRI_GHO   = "#1E2024"
+    BORDER    = "#352D6B"
+    BORDER_A  = "#3D3478"
+    BORDER_B  = "#5A4FA6"
+    # accent (lavender)
+    PRI       = "#B7A6FF"
+    PRI_DIM   = "#8778CF"
+    PRI_GHO   = "#231D4C"
     # text
-    WHITE     = "#F2F3F4"
-    TEXT      = "#E6E7E9"
-    TEXT_MED  = "#92969D"
-    TEXT_DIM  = "#6B6F76"
-    # status (quiet, no neon)
-    ACC       = "#D9DCE0"     # speaking
-    ACC2      = "#C9A35A"     # processing / warning / approval
-    GREEN     = "#7FB08F"     # success / connected / recognised
-    GREEN_D   = "#4F6B58"
-    RED       = "#C2675F"     # error / danger / muted
-    MUTED_C   = "#C2675F"
-    OK_BG     = "#18211C"
-    WARN_BG   = "#211D15"
-    BAD_BG    = "#231716"
-    BAD_BG2   = "#2E1C1A"
-    WARN_LINE = "#5B4A2A"
-    BAD_LINE  = "#5A3532"
+    WHITE     = "#F8F5FF"
+    TEXT      = "#EFEBFF"
+    TEXT_MED  = "#AAA3D2"
+    TEXT_DIM  = "#8079AE"
+    # status
+    ACC       = "#FFB8EA"     # speaking
+    ACC2      = "#FFB547"     # processing / warning / approval
+    GREEN     = "#5FE3A8"     # success / connected / recognised
+    GREEN_D   = "#2D7A5A"
+    RED       = "#FF6B7D"     # error / danger / muted
+    MUTED_C   = "#FF6B7D"
+    OK_BG     = "#132A2B"
+    WARN_BG   = "#2C2316"
+    BAD_BG    = "#2F1530"
+    BAD_BG2   = "#3B1A3A"
+    WARN_LINE = "#6E5522"
+    BAD_LINE  = "#73304E"
 
 
 _UI_FAMILIES   = [".AppleSystemUIFont", "Helvetica Neue", "Segoe UI Variable Text", "Segoe UI",
