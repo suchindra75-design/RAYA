@@ -139,5 +139,63 @@ class GenerateTests(unittest.TestCase):
                 brain.generate("agent", "x", log=lambda *_: None)
 
 
+class NvidiaKeys(unittest.TestCase):
+    CFG = {"nvidia_key_nemotron_super_vl": "k-vision", "nvidia_key_nemotron_lightning": "",
+           "nvidia_key_inkling_2_small": "k-inkling", "nvidia_key_glm_5_3_flash": "k-vision",
+           "nvidia_api_key": "k-old", "gemini_api_key": "g"}
+
+    def setUp(self):
+        brain._key_rest.clear()
+
+    def test_a_model_uses_its_own_slot_first_then_the_others(self):
+        keys = brain.nvidia_keys("thinkingmachines/inkling-2-small", self.CFG)
+        self.assertEqual(keys, ["k-inkling", "k-vision", "k-old"])      # blanks and repeats dropped
+        self.assertEqual(brain.nvidia_keys("nvidia/nemotron-3.5-super-vl-120b-a12b", self.CFG)[0], "k-vision")
+
+    def test_no_nvidia_keys_means_nvidia_is_skipped(self):
+        with mock.patch.object(brain, "_cfg", return_value={"nvidia_key_kimi_k3_1_pro": " ", "gemini_api_key": "g"}):
+            self.assertFalse(brain.has_key("nvidia"))
+        with mock.patch.object(brain, "_cfg", return_value=self.CFG):
+            self.assertTrue(brain.has_key("nvidia"))
+
+    def test_moves_to_the_next_key_when_one_is_out_of_quota(self):
+        used = []
+
+        class R:
+            def __init__(self, code):
+                self.status_code, self.text = code, "x"
+
+            def json(self):
+                return {"choices": [{"message": {"content": "hi"}}]}
+
+        def post(url, json, timeout, headers):
+            key = headers["Authorization"].split()[-1]
+            used.append(key)
+            return R(429 if key == "k-inkling" else 200)
+
+        with mock.patch.object(brain, "_cfg", return_value=self.CFG), mock.patch("requests.post", post):
+            r = brain._nvidia("thinkingmachines/inkling-2-small", "hello", "", None, 0.2, 10, False)
+            self.assertEqual(r.text, "hi")
+            self.assertEqual(used, ["k-inkling", "k-vision"])
+            used.clear()
+            brain._nvidia("thinkingmachines/inkling-2-small", "hello", "", None, 0.2, 10, False)
+            self.assertEqual(used, ["k-vision"])                       # the tired key waits its turn
+
+    def test_a_model_error_does_not_burn_through_every_key(self):
+        used = []
+
+        class R:
+            status_code, text = 404, "model not found"
+
+        def post(url, json, timeout, headers):
+            used.append(1)
+            return R()
+
+        with mock.patch.object(brain, "_cfg", return_value=self.CFG), mock.patch("requests.post", post):
+            with self.assertRaises(RuntimeError):
+                brain._nvidia("z-ai/glm-5.3-flash", "hello", "", None, 0.2, 10, False)
+        self.assertEqual(len(used), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
