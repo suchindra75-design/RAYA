@@ -23,6 +23,7 @@ Raya is a personal assistant built on the Mark XLIX foundation. Rather than addi
 | 🧩 Autonomous Tasks | High-level planning for complex multi-step goals via agent mode |
 | 👁️ Visual Awareness | Real-time screen capture and webcam vision piped into your main Gemini session |
 | 🧠 Persistent Memory | Deeply remembers projects, preferences, and personal context across sessions |
+| 🔮 Living 3D Orb | The window's centrepiece is a GPU-shaded 3D orb with orbiting particles that shows Raya's real state (asleep, listening, thinking, working on your screen, speaking), moves with your voice and Raya's, spins when you drag it and waves hello when Raya wakes. Honours the macOS Reduce Motion setting |
 | ⌨️ Hybrid Input | Seamlessly switch between keyboard typing and voice commands |
 | 🌅 Morning Briefing | On first boot: greets you, reads the time, fetches live news headlines, and checks weather |
 | 🔔 Proactive Check-ins | After 15 minutes of silence, checks context and offers something genuinely useful |
@@ -106,7 +107,8 @@ python main.py
 ```
 Raya/
 ├── main.py                  # Core loop — Gemini Live session, audio I/O, tool dispatch
-├── ui.py                    # PyQt6 HUD — waveform, log panel, interrupt button, camera feed
+├── ui.py                    # PyQt6 HUD — stage, conversation panel, interrupt button, camera feed
+├── ui_orb.py                # The 3D orb: OpenGL shader view + QPainter fallback
 ├── setup.py                 # First-run configuration wizard
 ├── actions/
 │   ├── web_search.py        # Gemini + DDG parallel search (news, research, price, compare)

@@ -1443,11 +1443,12 @@ class MainWindow(QMainWindow):
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
-        # Stage: what Raya is doing (voice ribbon, title, caption, mic dock)
+        # Stage: what Raya is doing (3D orb, title, caption, mic dock)
         self.stage = VoiceStage(self._assistant_name)
         self.stage.mute_toggled.connect(self._set_muted)
         self.stage.interrupt_requested.connect(self._do_interrupt)
         self.stage.error_action.connect(lambda: self.open_settings("Audio"))
+        self.stage.wake_requested.connect(lambda: self.on_wake_toggle and self.on_wake_toggle())
 
         # Live camera container — replaces the stage while the camera stream is active
         _cam_cont = QWidget()
@@ -2520,6 +2521,7 @@ class MainWindow(QMainWindow):
     def _on_tool_event(self, call_id: str, tool: str, status: str, detail: str):
         from ui_conversation import TOOL_NAMES
         name = TOOL_NAMES.get(tool, tool.replace("_", " ").capitalize())
+        self.stage.set_tool_state(call_id, tool, status)
         if status == "started":
             self.convo.tool_started(call_id, tool, detail)
             if tool != "save_memory":

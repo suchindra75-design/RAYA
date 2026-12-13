@@ -20,3 +20,8 @@ tools/bench_out/
 # Downloaded ML models (fetched and checksum-verified at runtime)
 models/
 config/.*.lock
+
+# Portfolio recordings (large; kept out of git)
+docs/portfolio/*.mp4
+docs/portfolio/*.png
+docs/portfolio/*.gif

@@ -1,174 +1,47 @@
 """
-ui_stage.py — the central "stage": what Raya is doing, in words and one voice ribbon.
+ui_stage.py — the central "stage": what Raya is doing, as a living 3D orb plus a line of words.
 
 States (all driven by real app state; nothing here is decorative-only):
-  ready       connected, mic open, nobody talking        faint ribbon drifting slowly
-  listening   your speech detected on the mic (VAD)       ribbon follows your mic level
-  processing  Gemini is working / a tool is running       flat line, amber light travelling
-  speaking    Raya audio is playing                     ribbon follows the output spectrum
-  muted       microphone muted                            dim flat line
+  ready       connected, mic open, nobody talking        pearl orb breathing, one slow ring
+  listening   your speech detected on the mic (VAD)       orb tightens, glows and ripples with your mic level
+  processing  Gemini is working / a tool is running       amber swirl, two fast rings
+  acting      Raya is operating your screen               emerald orb with a scan line
+  speaking    Raya audio is playing                       orb and rings pulse with Raya's voice spectrum
+  muted       microphone muted                            graphite, still
   connecting  connecting / reconnecting to Gemini         slow pulse
-  error       something needs attention                   muted-red dashed line + one action
+  asleep      waiting for the wake word                   small dim ember
+  error       something needs attention                   red tremor + one action
 
-The ribbon is one QPainterPath per frame. It repaints at 60 fps only while it
-is moving with sound and drops to 15 fps otherwise; under the OS
-"reduce motion" setting it shows levels without drift or travelling light.
+The orb lives in ui_orb.py (OpenGL with a QPainter fallback). It fills the
+stage behind the title, caption and controls; drag spins it, double-click (or
+waking Raya) plays the hello gesture, a click wakes Raya when asleep.
 """
 
 from __future__ import annotations
 
-import math
-import os
 import time
 
-from PyQt6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
-from PyQt6.QtWidgets import QAbstractButton, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
+from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QFont, QLinearGradient, QPainter, QPen
+from PyQt6.QtWidgets import QAbstractButton, QHBoxLayout, QVBoxLayout, QWidget
 
-from ui_theme import C, UIFont, button, label, mix, qcol, reduce_motion
+from ui_orb import SCREEN_TOOLS, make_orb_view
+from ui_theme import C, button, label, qcol
 
 STATE_TEXT = {
     "ready":      ("Ready", "Speak or type a message."),
     "listening":  ("Listening", "Go ahead — I'm listening."),
     "processing": ("Thinking", "Working on it…"),
+    "acting":     ("On your screen", "Working in your apps…"),
     "speaking":   ("Speaking", ""),
     "muted":      ("Muted", "Microphone muted. Press F4 or the mic button to unmute."),
     "connecting": ("Connecting", "Connecting to Gemini…"),
-    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”, or double-tap Right Option. "
+    "asleep":     ("Asleep", "Say “okay Raya” or “hey buddy”, double-tap Right Option, or click the orb. "
                              "Nothing leaves this Mac until then."),
     "error":      ("Something's wrong", ""),
 }
 
-
-def _state_colour(state: str) -> str:
-    return {"ready": C.TEXT_DIM, "listening": C.PRI, "processing": C.ACC2, "speaking": C.TEXT,
-            "muted": C.TEXT_DIM, "connecting": C.TEXT_MED, "asleep": C.TEXT_DIM, "error": C.RED}.get(state, C.TEXT_MED)
-
-
-class Ribbon(QWidget):
-    """The voice ribbon. Reads levels from the AudioEngine snapshot each frame."""
-
-    N = 120
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setMinimumHeight(160)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        self.audio = None
-        self.state = "connecting"
-        self._t0 = time.monotonic()
-        self._lvl = 0.0                       # smoothed 0..1 amplitude
-        self._bands = [0.0] * 24
-        self._col = QColor(_state_colour(self.state))
-        self._sweep = 0.0
-        self.speech_seen_at = 0.0             # last time VAD heard speech (used by the stage)
-        self.background = None                # callable(QRect in our coords) -> QPixmap, set by the stage
-        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent, True)
-        self._tmr = QTimer(self)
-        self._tmr.timeout.connect(self._step)
-        self._tmr.start(66)
-
-    def sizeHint(self):
-        return QSize(560, 180)
-
-    def _levels(self) -> tuple[float, list[float]]:
-        lv = self.audio.levels() if self.audio is not None else None
-        if not lv:
-            return 0.0, [0.0] * 24
-        if lv.get("speech"):
-            self.speech_seen_at = time.monotonic()
-        if self.state == "speaking":
-            db, spec = lv.get("out_db", -120.0), lv.get("spectrum") or [0.0] * 24
-            return max(0.0, min(1.0, (db + 50.0) / 40.0)), list(spec)
-        if self.state in ("listening", "ready"):
-            db = lv.get("mic_db", -120.0)
-            spec = lv.get("mic_spectrum") or []
-            return max(0.0, min(1.0, (db + 58.0) / 40.0)), list(spec) or [0.0] * 24
-        return 0.0, [0.0] * 24
-
-    def _step(self):
-        target, bands = self._levels()
-        moving = self.state in ("listening", "speaking", "processing")
-        self._lvl += (target - self._lvl) * (0.45 if target > self._lvl else 0.12)
-        self._bands = [o + (n - o) * (0.5 if n > o else 0.18) for o, n in zip(self._bands, bands)]
-        k = 1.0 if reduce_motion() else 0.14
-        self._col = mix(self._col, _state_colour(self.state), k)
-        want = 33 if (moving and not reduce_motion()) else 66      # 30 fps moving, 15 fps otherwise
-        if self._tmr.interval() != want:
-            self._tmr.setInterval(want)
-        self.update()
-
-    def _band_at(self, u: float) -> float:
-        if not any(self._bands):
-            return 1.0
-        i = u * (len(self._bands) - 1)
-        a, f = int(i), i - int(i)
-        b = min(a + 1, len(self._bands) - 1)
-        return 0.35 + 0.65 * (self._bands[a] * (1 - f) + self._bands[b] * f)
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        if self.background is not None:
-            p.drawPixmap(0, 0, self.background(self.geometry()))
-        else:
-            p.fillRect(self.rect(), qcol(C.BG))
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        W, H = self.width(), self.height()
-        x0, x1 = W * 0.04, W * 0.96
-        cy = H / 2
-        t = 0.0 if reduce_motion() else time.monotonic() - self._t0
-        st = self.state
-        col = self._col
-
-        if st == "processing":
-            p.setPen(QPen(qcol(C.BORDER), 1.4))
-            p.drawLine(QPointF(x0, cy), QPointF(x1, cy))
-            span = (x1 - x0)
-            pos = 0.5 if reduce_motion() else (t / 1.8) % 1.0
-            cx = x0 + span * (-0.15 + pos * 1.3)
-            g = QLinearGradient(cx - span * 0.18, 0, cx + span * 0.18, 0)
-            g.setColorAt(0.0, qcol(C.ACC2, 0)); g.setColorAt(0.5, qcol(C.ACC2, 235)); g.setColorAt(1.0, qcol(C.ACC2, 0))
-            p.setPen(QPen(g, 2.4, cap=Qt.PenCapStyle.RoundCap))
-            p.drawLine(QPointF(max(x0, cx - span * 0.18), cy), QPointF(min(x1, cx + span * 0.18), cy))
-            return
-        if st == "error":
-            pen = QPen(qcol(C.RED, 220), 1.6, Qt.PenStyle.CustomDashLine)
-            pen.setDashPattern([2, 4])
-            p.setPen(pen)
-            p.drawLine(QPointF(x0, cy), QPointF(x1, cy))
-            return
-
-        amp_px = {"listening": H * 0.42, "speaking": H * 0.44}.get(st, H * 0.05)
-        level = self._lvl if st in ("listening", "speaking") else 0.0
-        base = {"ready": 0.55, "connecting": 0.35 + 0.35 * math.sin(t * 1.2) ** 2,
-                "muted": 0.0}.get(st, 0.08)
-        A = amp_px * max(level, base * 0.25 if st in ("listening", "speaking") else base)
-
-        def path(phase: float, scale: float) -> QPainterPath:
-            pp = QPainterPath()
-            for i in range(self.N + 1):
-                u = i / self.N
-                env = math.sin(math.pi * u) ** 1.6
-                wave = (math.sin(u * 9.0 + phase) * 0.55 + math.sin(u * 17.0 - phase * 1.3) * 0.30
-                        + math.sin(u * 29.0 + phase * 0.7) * 0.15)
-                y = cy - A * scale * env * wave * self._band_at(u)
-                x = x0 + (x1 - x0) * u
-                (pp.moveTo if i == 0 else pp.lineTo)(x, y)
-            return pp
-
-        speed = {"listening": 2.6, "speaking": 3.2}.get(st, 0.35)
-        ph = t * speed
-        # depth line (dim) then main line with faded ends
-        p.setPen(QPen(qcol(C.TEXT_MED, 70 if st != "muted" else 30), 1.1))
-        p.drawPath(path(ph + 1.9, 0.6))
-        g = QLinearGradient(x0, 0, x1, 0)
-        a = 230 if st in ("listening", "speaking") else (150 if st == "ready" else 90)
-        if st == "muted":
-            a = 70
-        g.setColorAt(0.0, qcol(col.name(), 0)); g.setColorAt(0.18, qcol(col.name(), a))
-        g.setColorAt(0.82, qcol(col.name(), a)); g.setColorAt(1.0, qcol(col.name(), 0))
-        p.setPen(QPen(g, 2.0 if st in ("listening", "speaking") else 1.5, cap=Qt.PenCapStyle.RoundCap))
-        p.drawPath(path(ph, 1.0))
+_DEFAULT_ACCENT = "#c2c7ce"     # silver: no custom accent chosen
 
 
 class MicButton(QAbstractButton):
@@ -211,112 +84,54 @@ class MicButton(QAbstractButton):
             p.drawLine(QPointF(cx - 11, cy + 11), QPointF(cx + 11, cy - 11))
 
 
-class Constellation:
-    """A quiet, Vanta-style backdrop: slowly drifting points joined by faint lines
-    when they're close, under a soft glow. Its look follows the wake state and
-    eases between states (no hard cuts):
-
-        asleep      dim graphite, barely moving
-        awake       silver-blue, livelier
-        listen_all  warm amber
-    """
-
-    LOOKS = {   # tint, glow strength, speed, line alpha
-        "asleep": ("#5F656E", 0.18, 0.25, 0.10),
-        "awake": ("#A9C2E0", 0.55, 1.00, 0.30),
-        "listen_all": (C.ACC2, 0.60, 0.80, 0.30),
-        "off": ("#7E838B", 0.30, 0.55, 0.18),          # wake words not in use
-    }
-    N = 34
-
-    def __init__(self, seed: int = 7):
-        import random
-        rnd = random.Random(seed)
-        self.pts = [[rnd.random(), rnd.random(), rnd.uniform(-1, 1), rnd.uniform(-1, 1)] for _ in range(self.N)]
-        self.state = "off"
-        self._cur = list(self._look("off"))
-        self._t = time.monotonic()
-
-    def _look(self, state):
-        tint, glow, speed, alpha = self.LOOKS.get(state, self.LOOKS["off"])
-        c = qcol(tint)
-        return (c.redF(), c.greenF(), c.blueF(), glow, speed, alpha)
-
-    def step(self) -> None:
-        now = time.monotonic()
-        dt = min(0.1, now - self._t)
-        self._t = now
-        target = self._look(self.state)
-        k = 1 - math.exp(-dt / 0.45)              # ease toward the new look (~0.8 s)
-        self._cur = [a + (b - a) * k for a, b in zip(self._cur, target)]
-        speed = self._cur[4] * 0.012
-        for p in self.pts:
-            p[0] = (p[0] + p[2] * speed * dt) % 1.0
-            p[1] = (p[1] + p[3] * speed * dt) % 1.0
-
-    def paint(self, painter: QPainter, w: int, h: int) -> None:
-        r, g, b, glow, _speed, alpha = self._cur
-        tint = QColor.fromRgbF(r, g, b)
-        # soft glow behind the ribbon
-        rg = QRadialGradient(QPointF(w * 0.5, h * 0.45), max(w, h) * 0.45)
-        c0 = QColor(tint); c0.setAlphaF(0.16 * glow)
-        c1 = QColor(tint); c1.setAlphaF(0.0)
-        rg.setColorAt(0.0, c0); rg.setColorAt(1.0, c1)
-        painter.fillRect(0, 0, w, h, rg)
-        # points and the lines between near neighbours
-        xy = [(p[0] * w, p[1] * h) for p in self.pts]
-        reach = 0.22 * min(w, h) + 40
-        pen = QPen(tint); pen.setWidthF(0.8)
-        for i in range(len(xy)):
-            x1, y1 = xy[i]
-            for j in range(i + 1, len(xy)):
-                x2, y2 = xy[j]
-                d = math.hypot(x2 - x1, y2 - y1)
-                if d < reach:
-                    c = QColor(tint); c.setAlphaF(alpha * (1 - d / reach) * 0.6)
-                    pen.setColor(c); painter.setPen(pen)
-                    painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
-        painter.setPen(Qt.PenStyle.NoPen)
-        dot = QColor(tint); dot.setAlphaF(min(1.0, alpha * 1.6))
-        painter.setBrush(dot)
-        for x, y in xy:
-            painter.drawEllipse(QPointF(x, y), 1.4, 1.4)
-
-
 class VoiceStage(QWidget):
-    """Title + ribbon + caption + control dock. Public API mirrors app state."""
+    """Orb + title + caption + control dock. Public API mirrors app state."""
     mute_toggled = pyqtSignal(bool)
     interrupt_requested = pyqtSignal()
     error_action = pyqtSignal()
+    wake_requested = pyqtSignal()
 
     def __init__(self, assistant_name: str = "Raya", parent=None):
         super().__init__(parent)
         self.setObjectName("VoiceStage")
-        self._bg: QPixmap | None = None        # gradient rendered once per size, reused every frame
         self._name = assistant_name
         self._backend_state = "INITIALISING"
         self._muted = False
         self._activity = ""
-        self._error: tuple[str, str, str | None] | None = None
+        self._error: tuple[str, str, str | None, bool] | None = None
         self._speaking_caption = ""
         self._hearing_caption = ""      # live transcript of the user
         self._hearing_at = 0.0
         self._gate_hint = ""            # e.g. "Ignored — not your voice"
         self._gate_hint_at = 0.0
+        self._screen_calls: set[str] = set()
+        self._wake = "off"
+        self._vstate = "connecting"
+        self._proc_since = 0.0          # when "processing" was first derived (held back if it's a blip)
+        self.audio = None
+        self.speech_seen_at = 0.0       # last time VAD heard speech
+
+        # the orb fills the stage; everything else sits on top of it
+        self.orb = make_orb_view(self)
+        self.orb.level_source = self._levels
+        self.orb.wake_requested.connect(self.wake_requested.emit)
+        if hasattr(self.orb, "failed"):
+            self.orb.failed.connect(self._orb_failed)
+        self.orb.lower()
 
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 20, 28, 18)
-        lay.setSpacing(10)
-        lay.addStretch(3)
-        self.title = label("", 24, C.TEXT, QFont.Weight.Light)
+        lay.setContentsMargins(28, 22, 28, 18)
+        lay.setSpacing(8)
+        self.title = label("", 26, C.TEXT, QFont.Weight.Light)
         self.title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(self.title)
-        self.ribbon = Ribbon()
-        self.ribbon.background = self._bg_region
-        lay.addWidget(self.ribbon, 0)
-        self.caption = label("", 12.5, C.TEXT_MED, wrap=True)
+        lay.addStretch(1)               # the orb shows through here
+        self.caption = label("", 13, C.TEXT_MED, wrap=True)
         self.caption.setAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop)
         self.caption.setMaximumHeight(60)
+        self.caption.setMinimumHeight(40)
+        self.caption.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(self.caption)
         row = QHBoxLayout(); row.addStretch()
         self.error_btn = button("Open settings", "secondary", 28)
@@ -324,7 +139,6 @@ class VoiceStage(QWidget):
         self.error_btn.hide()
         row.addWidget(self.error_btn); row.addStretch()
         lay.addLayout(row)
-        lay.addStretch(4)
 
         dock = QHBoxLayout(); dock.setSpacing(14); dock.addStretch()
         self.interrupt_btn = button("Interrupt   esc", "ghost", 32)
@@ -338,8 +152,9 @@ class VoiceStage(QWidget):
         dock.addWidget(self.interrupt_btn); dock.addWidget(self.mic); dock.addWidget(self._spacer)
         dock.addStretch()
         lay.addLayout(dock)
-        self.hint = label("F4 mutes  ·  Esc interrupts  ·  ⌘, settings", 10.5, C.TEXT_DIM)
+        self.hint = label("F4 mutes  ·  Esc interrupts  ·  drag the orb to spin it  ·  ⌘, settings", 10.5, C.TEXT_DIM)
         self.hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hint.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(self.hint)
 
         self._tick = QTimer(self)                  # re-evaluate ready vs listening
@@ -347,20 +162,11 @@ class VoiceStage(QWidget):
         self._tick.start(200)
         self._refresh()
 
-        # Animated backdrop: the static gradient stays cached; the constellation
-        # is drawn over it into one frame per tick (10 fps awake, 4 fps asleep,
-        # still under reduce-motion) that the ribbon also copies its background from.
-        self.backdrop = Constellation()
-        self._frame: QPixmap | None = None
-        self._anim = QTimer(self)
-        self._anim.timeout.connect(self._animate)
-        if not os.environ.get("RAYA_NO_ANIM"):
-            self._anim.start(self.FRAME_MS["off"])
-
     # ── public API (called on the GUI thread) ─────────────────────────────
 
     def attach_audio(self, engine) -> None:
-        self.ribbon.audio = engine
+        self.audio = engine
+        self.orb.audio = engine
 
     def set_backend_state(self, state: str) -> None:
         """LISTENING | THINKING | PROCESSING | SPEAKING | SLEEPING | INITIALISING"""
@@ -384,6 +190,14 @@ class VoiceStage(QWidget):
     def set_activity(self, text: str) -> None:
         """What Raya is doing right now (e.g. 'Searching the web for …')."""
         self._activity = text
+        self._refresh()
+
+    def set_tool_state(self, call_id: str, tool: str, status: str) -> None:
+        """Tool progress: screen tools that are running switch the orb to its 'acting' look."""
+        if tool in SCREEN_TOOLS and status == "started":
+            self._screen_calls.add(call_id)
+        else:
+            self._screen_calls.discard(call_id)
         self._refresh()
 
     def set_speaking_text(self, text: str) -> None:
@@ -415,65 +229,59 @@ class VoiceStage(QWidget):
 
     def set_name(self, name: str) -> None:
         self._name = name
+        self.orb.setAccessibleName(name)
         self._refresh()
-
-    # Frame interval per wake state. The backdrop moves slowly, so a low rate
-    # looks smooth; repainting the whole stage is what costs CPU on screen.
-    FRAME_MS = {"asleep": 250, "awake": 100, "listen_all": 100, "off": 125}
 
     def set_wake_state(self, state: str) -> None:
-        """asleep | awake | listen_all — changes the backdrop's look (eased)."""
-        self.backdrop.state = state
-        self._anim.setInterval(self.FRAME_MS.get(state, 125))
+        """asleep | awake | listen_all — waking up plays the hello gesture."""
+        if state in ("awake", "listen_all") and self._wake == "asleep":
+            self.greet()
+        self._wake = state
         self._refresh()
+
+    def greet(self) -> None:
+        """Play the hello gesture: a hop, a little wave and a ripple."""
+        self.orb.model.greet()
 
     @property
     def visual_state(self) -> str:
-        return self.ribbon.state
+        return self._vstate
 
-    # ── background (rendered once per size) ──────────────────────────────
+    # ── internals ────────────────────────────────────────────────────────
 
-    def _background(self) -> QPixmap:
-        if self._bg is None or self._bg.size() != self.size():
-            pm = QPixmap(self.size())
-            pm.fill(qcol(C.BG))
-            p = QPainter(pm)
-            g = QRadialGradient(QPointF(self.width() * 0.5, self.height() * 0.42), max(self.width(), self.height()) * 0.6)
-            g.setColorAt(0.0, qcol(C.PANEL)); g.setColorAt(1.0, qcol(C.BG))
-            p.fillRect(pm.rect(), g)
-            p.end()
-            self._bg = pm
-        return self._bg
-
-    def _bg_region(self, rect):
-        frame = self._frame if (self._frame is not None and self._frame.size() == self.size()) else self._background()
-        return frame.copy(rect)
-
-    def _animate(self) -> None:
-        win = self.window()
-        if not self.isVisible() or self.width() < 10 or (win is not None and win.isMinimized()):
-            return
-        if reduce_motion() and self._frame is not None and self._frame.size() == self.size():
-            return
-        if not reduce_motion():
-            self.backdrop.step()
-        pm = QPixmap(self._background())
-        p = QPainter(pm)
-        self.backdrop.paint(p, pm.width(), pm.height())
-        p.end()
-        self._frame = pm
-        self.update()
-
-    def paintEvent(self, _):
-        p = QPainter(self)
-        frame = self._frame if (self._frame is not None and self._frame.size() == self.size()) else self._background()
-        p.drawPixmap(0, 0, frame)
+    def _orb_failed(self, why: str) -> None:
+        """OpenGL didn't work on this machine: swap in the QPainter orb."""
+        from ui_orb import OrbPainterView
+        old = self.orb
+        self.orb = OrbPainterView(self)
+        self.orb.model = old.model
+        self.orb.audio, self.orb.level_source = old.audio, old.level_source
+        self.orb.wake_requested.connect(self.wake_requested.emit)
+        self.orb.setGeometry(self.rect())
+        self.orb.lower()
+        self.orb.show()
+        old.hide()
+        old.deleteLater()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
-        self._bg = None
+        self.orb.setGeometry(self.rect())
 
-    # ── internals ────────────────────────────────────────────────────────
+    def _levels(self) -> tuple[float, list[float] | None]:
+        lv = self.audio.levels() if self.audio is not None else None
+        if not lv:
+            return 0.0, None
+        if lv.get("speech"):
+            self.speech_seen_at = time.monotonic()
+        st = self._vstate
+        if st == "speaking":
+            db, spec = lv.get("out_db", -120.0), lv.get("spectrum") or None
+            return max(0.0, min(1.0, (db + 50.0) / 40.0)), list(spec) if spec else None
+        if st in ("listening", "ready"):
+            db = lv.get("mic_db", -120.0)
+            spec = lv.get("mic_spectrum") or None
+            return max(0.0, min(1.0, (db + 58.0) / 40.0)), list(spec) if spec else None
+        return 0.0, None
 
     def _on_mic(self, muted: bool):
         self._muted = muted
@@ -488,17 +296,35 @@ class VoiceStage(QWidget):
         b = self._backend_state
         if b == "SPEAKING":
             return "speaking"
+        if self._screen_calls:
+            return "acting"
         if b in ("THINKING", "PROCESSING"):
             return "processing"
         if b in ("SLEEPING", "INITIALISING"):
-            asleep = getattr(getattr(self, "backdrop", None), "state", "") == "asleep"
-            return "asleep" if (b == "SLEEPING" and asleep) else "connecting"
-        heard = time.monotonic() - self.ribbon.speech_seen_at < 1.2
+            return "asleep" if (b == "SLEEPING" and self._wake == "asleep") else "connecting"
+        heard = time.monotonic() - self.speech_seen_at < 1.2
         return "listening" if heard else "ready"
 
+    PROCESSING_HOLD_S = 0.35           # a "thinking" blip shorter than this never shows (no colour flash)
+
     def _refresh(self):
+        lv = self.audio.levels() if self.audio is not None else None
+        if lv and lv.get("speech"):
+            self.speech_seen_at = time.monotonic()    # also here, so it works without the orb timer
         st = self._derive()
-        self.ribbon.state = st
+        if st != "processing":
+            self._proc_since = 0.0
+        elif self._vstate not in ("processing", "connecting", "asleep"):
+            now = time.monotonic()
+            if not self._proc_since:
+                self._proc_since = now
+                QTimer.singleShot(int(self.PROCESSING_HOLD_S * 1000) + 20, self._refresh)
+            if now - self._proc_since < self.PROCESSING_HOLD_S:
+                st = self._vstate                 # keep the current look until it's clearly thinking
+        self._vstate = st
+        model = self.orb.model
+        model.set_state(st)
+        model.accent = C.PRI if C.PRI.lower() != _DEFAULT_ACCENT else None
         title, cap = STATE_TEXT[st]
         if st == "ready":
             title = self._name
@@ -508,7 +334,7 @@ class VoiceStage(QWidget):
             self.error_btn.setVisible(bool(action))
         else:
             self.error_btn.hide()
-        if st == "processing" and self._activity:
+        if st in ("processing", "acting") and self._activity:
             cap = self._activity
         if st == "speaking" and self._speaking_caption:
             cap = self._speaking_caption
@@ -521,12 +347,13 @@ class VoiceStage(QWidget):
             cap = f"“{self._hearing_caption}”"
         if self.title.text() != title:
             self.title.setText(title)
+            self.orb.setAccessibleDescription(f"{title}. {cap}")
         if self.caption.text() != cap:
             self.caption.setText(cap)
         self.title.setStyleSheet(f"color: {C.RED if st == 'error' else C.TEXT}; background: transparent;")
-        busy = st in ("speaking", "processing")
+        busy = st in ("speaking", "processing", "acting")
         self.interrupt_btn.setVisible(busy)
         self._spacer.setVisible(busy)
-        lv = self.ribbon.audio.levels() if self.ribbon.audio is not None else {}
+        lv = self.audio.levels() if self.audio is not None else {}
         self.mic.level = 0.0 if self._muted else max(0.0, min(1.0, (lv.get("mic_db", -120) + 55) / 40))
         self.mic.update()
