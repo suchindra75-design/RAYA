@@ -267,6 +267,24 @@ class KeysTests(unittest.TestCase):
         with self.assertRaises(keys.WrongTarget):
             keys.press("a", 0)
 
+    def test_types_one_character_per_key_press(self):
+        # Calculator reads only the first character of a multi-character event.
+        from unittest import mock
+
+        from actions.mac import keys
+        sent = []
+        real_set = keys.Quartz.CGEventKeyboardSetUnicodeString
+
+        def record(ev, n, s):
+            sent.append(s)
+            real_set(ev, n, s)
+
+        with mock.patch.object(keys, "_post"), \
+                mock.patch.object(keys.Quartz, "CGEventKeyboardSetUnicodeString", record):
+            keys.type_text("128*7=é👍", 123, delay=0)
+        typed = sent[::2]                      # key down and key up carry the same character
+        self.assertEqual(typed, list("128*7=é👍"))
+
 
 class BackgroundCallTests(unittest.TestCase):
     """Gemini re-issues a call when the user answers a card by voice; the action must run once."""

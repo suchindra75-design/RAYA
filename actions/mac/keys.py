@@ -91,17 +91,21 @@ def press(combo: str, pid: int) -> None:
 
 
 def type_text(text: str, pid: int, delay: float = 0.012) -> None:
-    """Type text as unicode key events. Newlines become Shift+Return so they
-    never send a chat message by accident; use paste() for long text."""
+    """Type text as unicode key events, one character per key press. Newlines
+    become Shift+Return so they never send a chat message by accident; use
+    paste() for long text.
+
+    One character per event matters: text fields accept several characters in
+    one event, but keypad-style apps such as Calculator read only the first
+    ("128*7=" arrived as "1")."""
     for i, line in enumerate(text.split("\n")):
         if i:
             press("shift+return", pid)
-        # CGEventKeyboardSetUnicodeString handles at most ~20 UTF-16 units per event.
-        for j in range(0, len(line), 16):
-            chunk = line[j:j + 16]
+        for ch in line:
+            code = _KEYCODES.get(ch.lower(), 0) if len(ch.lower()) == 1 else 0
             for down in (True, False):
-                ev = Quartz.CGEventCreateKeyboardEvent(None, 0, down)
-                Quartz.CGEventKeyboardSetUnicodeString(ev, len(chunk.encode("utf-16-le")) // 2, chunk)
+                ev = Quartz.CGEventCreateKeyboardEvent(None, code, down)
+                Quartz.CGEventKeyboardSetUnicodeString(ev, len(ch.encode("utf-16-le")) // 2, ch)
                 _post(ev, pid)
             time.sleep(delay)
 
