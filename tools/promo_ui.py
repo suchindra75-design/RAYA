@@ -6,8 +6,9 @@ conversation, macOS `say` voices), renders it at 2× so zooms stay sharp, and
 composes each frame like a product film:
 
   title card → the window rises onto a backdrop that takes Raya's colours →
-  the camera pushes in on each moment (wake and wave, pat, ask, think, work on
-  the Mac, answer, hello) with one short caption per beat → end card.
+  the camera pushes in on each moment (wake and wave, an e-mail drafted and
+  sent, a WhatsApp message, music on YouTube) with one short caption per beat
+  and a result card for each task → end card.
 
 Camera moves and captions start on the music's beats (112 BPM). The music sits
 under the voices and ducks while anyone speaks; the mix is normalised to −14 LUFS.
@@ -86,46 +87,61 @@ def font(px: float, weight=QFont.Weight.Bold, family: str = "Avenir Next") -> QF
 class Edit:
     """Where everything is in promo time (τ): shots, captions, intro and outro."""
 
-    def __init__(self, T: dict, face_uv: tuple[float, float], r_uv: float, cap_v: float):
+    def __init__(self, T: dict, face_uv: tuple[float, float], r_uv: float, cap_v: float, cards: dict):
         self.T = T
         self.intro_end = 2 * BAR                                     # the window lands on bar 3
         self.app0 = self.intro_end + BEAT - T["wake"]                # "Okay Raya" one beat after it lands
         a = lambda k, d=0.0: snap(self.app0 + T[k] + d)              # noqa: E731  app event → beat in τ
         fu, fv = face_uv
         face = (fu, fv + 0.01)
-        # (start τ, zoom, focus u, focus v): each move takes two beats
+        lowest = OH - 250
+
+        def on_card(key):                     # frame an approval card, its Send button above the lower third
+            u, v, h = cards[key]
+            return (min(1.75, (lowest - CY) * 2 * 0.94 / (h * BH)), u, v, True)
+        # (start τ, zoom, focus u, focus v, free): each move takes two beats
         shots = [
-            (0.0, 1.0, 0.5, 0.5),
-            (a("wake", -0.5), 1.45, *face),
-            (a("ask", -0.2), 1.22, fu + 0.05, 0.58),
-            (a("think", -0.1), 1.45, fu + 0.03, fv - 0.03),
-            (a("act"), 1.38, fu + r_uv * 1.15, fv),
-            (a("answer", -0.1), 1.26, fu + 0.10, 0.58),
-            (a("dbl", -0.5), 1.5, *face),
-            (a("thanks", -0.3), 1.0, 0.5, 0.5),
+            (0.0, 1.0, 0.5, 0.5, False),
+            (a("wake", -0.5), 1.45, *face, False),
+            (a("ask1", -0.2), 1.22, fu + 0.05, 0.58, False),
+            (a("act1", -0.1), 1.42, fu + r_uv * 1.1, fv, False),
+            (a("card1", -0.2), *on_card("mail")),
+            (a("sent1", -0.1), 1.26, fu + 0.10, 0.58, False),
+            (a("ask2", -0.2), 1.3, fu + 0.03, 0.58, False),
+            (a("card2", -0.2), *on_card("chat")),
+            (a("sent2", -0.1), 1.26, fu + 0.10, 0.58, False),
+            (a("ask3", -0.2), 1.38, fu + 0.02, fv, False),
+            (a("play", -0.1), 1.26, fu + 0.10, 0.58, False),
+            (a("thanks", -0.3), 1.0, 0.5, 0.5, False),
         ]
         # keep Raya's own caption (in the app) above the lower third, so the two never collide
-        lowest = OH - 250
-        self.shots = [(t0, z, u, max(v, cap_v - (lowest - CY) / (z * BH))) for (t0, z, u, v) in shots]
+        self.shots = [(t0, z, u, v if free else max(v, cap_v - (lowest - CY) / (z * BH)))
+                      for (t0, z, u, v, free) in shots]
         self.outro = snap(self.app0 + T["slept"] + 0.9)
         self.end = self.outro + 2 * BAR + BEAT
         # (start τ, end τ, line): each caption runs until the next one starts
         cap = [
             (a("wake", -0.5), "Say “Okay Raya”"),
-            (a("woke", 0.2), "She wakes up and waves"),
-            (a("pat", -0.3), "Pat her. Stretch her."),
-            (a("ask", -0.2), "Just ask, out loud"),
-            (a("think", -0.1), "She thinks it through"),
-            (a("act"), "…then does it on your Mac"),
-            (a("answer", -0.1), "And tells you the result"),
-            (a("dbl", -0.5), "Double-click to say hi"),
-            (a("thanks", -0.3), "Every state, on her face"),
+            (a("woke", 0.2), "She wakes up, ready to work"),
+            (a("ask1", -0.2), "“Email Maya the launch notes”"),
+            (a("card1", -0.2), "She writes the draft in Gmail"),
+            (a("yes1", -0.1), "Say “send it”, and it's sent"),
+            (a("ask2", -0.2), "Text anyone on WhatsApp"),
+            (a("card2", -0.2), "Check it, click Send"),
+            (a("ask3", -0.2), "“Play some lo-fi on YouTube”"),
+            (a("play", -0.1), "It's playing before you finish"),
+            (a("thanks", -0.3), "Your Mac, run by voice"),
         ]
         self.captions = [(s, (cap[i + 1][0] if i + 1 < len(cap) else self.outro), line)
                          for i, (s, line) in enumerate(cap)]
-        self.answer_pop = (snap(self.app0 + T["answer"] + 0.3), snap(self.app0 + T["answered"]))
+        # result cards: (start τ, end τ, icon, title, detail)
+        self.pops = [
+            (a("sent1"), a("ask2", 0.4), "check", "Email sent", "to Maya · Gmail"),
+            (a("sent2"), a("ask3", 0.4), "check", "Message sent", "to Sam · WhatsApp"),
+            (a("play"), a("thanks", -0.4), "play", "Now playing", "lo-fi beats · YouTube"),
+        ]
         self.cues = sorted({round(s[0], 3) for s in self.shots[1:]} | {round(c[0], 3) for c in self.captions}
-                           | {round(self.intro_end, 3), round(self.outro, 3), round(self.answer_pop[0], 3)})
+                           | {round(self.intro_end, 3), round(self.outro, 3)} | {round(q[0], 3) for q in self.pops})
 
     def camera(self, tau: float) -> tuple[float, float, float]:
         z, u, v = self.shots[0][1:]
@@ -270,7 +286,7 @@ def title_card(p: QPainter, tau: float, leave: float, accent) -> None:
             p.drawText(QPointF(x, y0 - 90 * (1 - e)), c)
         x += w_ + 18
     u = (tau - 4 * BEAT * 0.5 - 0.2) / 0.5
-    text_center(p, CX, y0 + 86, "A voice assistant you can see.", font(40, QFont.Weight.DemiBold),
+    text_center(p, CX, y0 + 86, "The desktop assistant you talk to.", font(40, QFont.Weight.DemiBold),
                 qc((0.86, 0.83, 1.0), smooth(u) * a_all))
 
 
@@ -286,36 +302,67 @@ def end_card(p: QPainter, tau: float, start: float, accent) -> None:
     p.scale(0.8 + 0.2 * e, 0.8 + 0.2 * e)
     text_center(p, 0, 0, "RAYA", f, qc((1, 0.97, 1.0), smooth(u0 / 0.25)))
     p.restore()
-    text_center(p, CX, 560, "Talk to your Mac. Watch it listen.", font(42, QFont.Weight.DemiBold),
+    text_center(p, CX, 560, "Email. Messages. Music. Just ask.", font(42, QFont.Weight.DemiBold),
                 qc((0.88, 0.85, 1.0), smooth((u0 - BEAT) / 0.4)))
     lf = font(20, QFont.Weight.DemiBold, "Menlo")
     lf.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 3)
     text_center(p, CX, 640, "PYTHON · PYQT6 · GEMINI LIVE", lf, qc(accent, 0.9 * smooth((u0 - 2 * BEAT) / 0.4)))
 
 
-def answer_pop(p: QPainter, tau: float, start: float, end: float, accent) -> None:
-    """The result, big: '128 × 7 = 896' slaps in beside her and leaves before the next beat."""
+def result_pop(p: QPainter, tau: float, start: float, end: float, icon: str, title: str, detail: str) -> None:
+    """A task's result, big and plain: an icon disc, a title and one detail line; it slaps in and clears."""
     u = (tau - start) / 0.5
     k_out = (end - tau) / 0.3
     if u <= 0 or k_out <= 0:
         return
-    e = ease_out_back(u, 2.2)
+    e = ease_out_back(u, 2.0)
     a = smooth(u * 3) * smooth(k_out)
-    x, y = 1440, 250
+    tf, df = font(64, QFont.Weight.Black), font(30, QFont.Weight.DemiBold)
+    w = max(QFontMetricsF(tf).horizontalAdvance(title), QFontMetricsF(df).horizontalAdvance(detail))
+    W_, H_ = w + 210, 170
     p.save()
-    p.translate(x, y)
-    p.rotate(-4 * (1 - e))
+    p.translate(1390, 250)
+    p.rotate(-3 * (1 - e))
     p.scale(0.6 + 0.4 * e, 0.6 + 0.4 * e)
-    f = font(92, QFont.Weight.Black)
-    s = "128 × 7 = 896"
-    w = QFontMetricsF(f).horizontalAdvance(s)
-    rect = QRectF(-w / 2 - 44, -98, w + 88, 136)
+    rect = QRectF(-W_ / 2, -H_ / 2, W_, H_)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(0, 0, 0, int(90 * a)))
-    p.drawRoundedRect(rect.translated(0, 10), 40, 40)
+    p.drawRoundedRect(rect.translated(0, 10), 44, 44)
     p.setBrush(qc((1, 0.97, 1.0), a))
-    p.drawRoundedRect(rect, 40, 40)
-    text_center(p, 0, 0, s, f, qc((0.16, 0.06, 0.30), a))
+    p.drawRoundedRect(rect, 44, 44)
+    # icon disc, its mark drawing on
+    dc = QPointF(rect.left() + 92, 0)
+    green = (0.16, 0.72, 0.45) if icon == "check" else (0.92, 0.18, 0.24)
+    p.setBrush(qc(green, a))
+    p.drawEllipse(dc, 50 * (0.7 + 0.3 * e), 50 * (0.7 + 0.3 * e))
+    k = smooth((tau - start - 0.15) / 0.3)
+    if icon == "check":
+        pts = [QPointF(dc.x() - 22, dc.y() + 2), QPointF(dc.x() - 6, dc.y() + 18), QPointF(dc.x() + 24, dc.y() - 16)]
+        path = QPainterPath(pts[0])
+        if k < 0.4:
+            q = k / 0.4
+            path.lineTo(pts[0] + (pts[1] - pts[0]) * q)
+        else:
+            path.lineTo(pts[1])
+            path.lineTo(pts[1] + (pts[2] - pts[1]) * ((k - 0.4) / 0.6))
+        p.setPen(QPen(qc((1, 1, 1), a), 10, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+    else:
+        tri = QPainterPath(QPointF(dc.x() - 14, dc.y() - 22))
+        tri.lineTo(dc.x() + 24, dc.y())
+        tri.lineTo(dc.x() - 14, dc.y() + 22)
+        tri.closeSubpath()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(qc((1, 1, 1), a * k))
+        p.drawPath(tri)
+    x = rect.left() + 172
+    p.setFont(tf)
+    p.setPen(qc((0.16, 0.06, 0.30), a))
+    p.drawText(QPointF(x, -6), title)
+    p.setFont(df)
+    p.setPen(qc((0.42, 0.36, 0.55), a))
+    p.drawText(QPointF(x, 46), detail)
     p.restore()
 
 
@@ -393,11 +440,13 @@ def main() -> int:
     fx, fy = S.face_centre()
     cap = S.stage.caption
     cap_v = (cap.mapTo(S.win, cap.rect().bottomLeft()).y() + 4) / S.H
-    edit = Edit(S.T, (fx / S.W, fy / S.H), S.face._base_radius() / S.W, cap_v)
+    cards = {k: ((x + w / 2) / S.W, (y + h / 2) / S.H, h / S.H) for k, (x, y, w, h) in S.card_rect.items()}
+    edit = Edit(S.T, (fx / S.W, fy / S.H), S.face._base_radius() / S.W, cap_v, cards)
     print(f"face at {fx / S.W:.3f},{fy / S.H:.3f}; app caption bottom at v={cap_v:.3f}", flush=True)
     total = edit.end
     audio, kick = mix(S.voices(), Path(args.music), edit, total)
-    print(f"promo {total:.1f}s, app starts at {edit.app0:.2f}s, outro {edit.outro:.2f}s", flush=True)
+    print(f"promo {total:.1f}s, app starts at {edit.app0:.2f}s, outro {edit.outro:.2f}s; results at "
+          + ", ".join(f"{q[0]:.1f}–{q[1]:.1f}s" for q in edit.pops), flush=True)
 
     shadow = make_shadow()
     small = QImage(192, 108, QImage.Format.Format_RGB32)
@@ -460,7 +509,8 @@ def main() -> int:
                 R.draw_cursor(p, x0 + cx_ * s, y0 + cy_ * s, s * 1.0, pressed, S.click_ring())
         for (c0, c1, line) in edit.captions:
             caption(p, tau, c0, c1, line)
-        answer_pop(p, tau, *edit.answer_pop, accent)
+        for q in edit.pops:
+            result_pop(p, tau, *q)
         end_card(p, tau, edit.outro + 2 * BEAT, accent)
         # final fade to black
         if tau > total - 1.0:

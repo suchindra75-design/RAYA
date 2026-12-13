@@ -29,6 +29,7 @@ MAX_ROWS = 400
 TOOL_NAMES = {
     "open_app": "Open app", "web_search": "Web search", "weather_report": "Weather",
     "send_message": "Send message", "reminder": "Reminder", "youtube_video": "YouTube",
+    "mac_action": "On your Mac", "computer_task": "Computer task",
     "screen_process": "Look", "close_camera": "Close camera", "computer_settings": "Computer settings",
     "browser_control": "Browser", "file_controller": "Files", "desktop_control": "Desktop",
     "code_helper": "Code", "dev_agent": "Build project", "computer_control": "Keyboard & mouse",

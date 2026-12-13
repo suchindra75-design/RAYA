@@ -6,10 +6,15 @@ API key) through a scripted conversation with spoken lines from macOS `say`,
 renders every frame at a fixed 60 fps step so the motion is perfectly smooth,
 and muxes the voices in:
 
-  asleep → "Okay Raya" → wakes and waves → a pat (hearts) and a stretchy drag
-  → "Open Calculator and work out 128 times 7" (listening) → thinking
-  → working on her holographic screen → says "128 × 7 = 896" → a double-click wave
-  → "Thanks Raya, goodnight" → back to sleep
+  asleep → "Okay Raya" → wakes and waves → a pat (hearts)
+  → "Email Maya the launch notes…" → drafts it → her real approval card shows the
+    mail → "Send it." → sent
+  → "Message Sam on WhatsApp…" → the WhatsApp card → a click on Send → sent
+  → "Play some lo-fi on YouTube" → playing
+  → "Thanks Raya, good night" → back to sleep
+
+The actions are staged: no app is opened and nothing is sent. The cards, task
+rows and states are Raya's real UI, fed the events a live session would send.
 
 Run (about 3–4 minutes on an Intel Mac):
 
@@ -98,13 +103,17 @@ class FakeAudio:
 
 
 class VClock:
-    """time module stand-in whose monotonic() is the video's clock."""
+    """time module stand-in whose monotonic() and time() follow the video's clock."""
 
     def __init__(self):
         self.t = 1000.0
+        self._epoch = time.time() - self.t
 
     def monotonic(self):
         return self.t
+
+    def time(self):
+        return self._epoch + self.t
 
     def __getattr__(self, k):
         return getattr(time, k)
@@ -136,37 +145,61 @@ def ease(u: float) -> float:
 
 # ── the script ────────────────────────────────────────────────────────────
 
+# What the screen shows for each request (staged; example people, no real addresses)
+MAIL = dict(to="Maya · maya@example.com", subject="Launch notes",
+            body="Hi Maya,\n\nHere are the launch notes for this week. We ship on Friday.\n\nThanks!")
+CHAT = dict(to="Sam", message="Running five minutes late, see you soon!")
+SONG = "lo-fi beats to focus to"
+
+
 def build(args, work: Path):
+    U, V = args.user_voice, args.raya_voice
     lines = {
-        "wake": ("Okay Raya.", args.user_voice),
-        "ask": ("Raya, open Calculator and work out one twenty eight times seven.", args.user_voice),
-        "answer": ("One hundred and twenty eight times seven equals eight hundred and ninety six. "
-                   "It's on your screen now.", args.raya_voice),
-        "thanks": ("Thanks Raya. Good night.", args.user_voice),
-        "night": ("Good night! Call me any time.", args.raya_voice),
+        "wake": ("Okay Raya.", U),
+        "ask1": ("Email Maya the launch notes, and tell her we ship on Friday.", U),
+        "draft": ("Here's the draft. Shall I send it?", V),
+        "yes1": ("Send it.", U),
+        "sent1": ("Sent.", V),
+        "ask2": ("Message Sam on WhatsApp: running five minutes late.", U),
+        "sent2": ("Sent to Sam.", V),
+        "ask3": ("Play some lo-fi on YouTube.", U),
+        "play": ("Playing lo-fi beats on YouTube.", V),
+        "thanks": ("Thanks Raya. Good night.", U),
+        "night": ("Good night!", V),
     }
     clips = {k: say(t, v, work) for k, (t, v) in lines.items()}
     dur = {k: len(c) / RATE for k, c in clips.items()}
     T = {}
     T["wake"] = 2.2
     T["woke"] = T["wake"] + dur["wake"] + 0.15
-    T["pat"] = T["woke"] + 2.1
-    T["press"] = T["woke"] + 3.4
-    T["release"] = T["press"] + 0.7
-    T["ask"] = T["release"] + 1.6
-    T["think"] = T["ask"] + dur["ask"] + 0.25
-    T["act"] = T["think"] + 1.3
-    T["acted"] = T["act"] + 3.6
-    T["answer"] = T["acted"] + 0.2
-    T["answered"] = T["answer"] + dur["answer"] + 0.1
-    T["dbl"] = T["answered"] + 1.0
-    T["thanks"] = T["dbl"] + 2.4
-    T["night"] = T["thanks"] + dur["thanks"] + 0.5
+    T["pat"] = T["woke"] + 1.7
+    T["ask1"] = T["woke"] + 3.0
+    T["think1"] = T["ask1"] + dur["ask1"] + 0.2
+    T["act1"] = T["think1"] + 0.5
+    T["card1"] = T["act1"] + 0.9           # the draft is ready: the approval card shows it
+    T["draft"] = T["card1"] + 0.3
+    T["yes1"] = T["draft"] + dur["draft"] + 0.35
+    T["send1"] = T["yes1"] + dur["yes1"] + 0.15
+    T["sent1"] = T["send1"] + 0.35
+    T["ask2"] = T["sent1"] + dur["sent1"] + 1.5
+    T["think2"] = T["ask2"] + dur["ask2"] + 0.2
+    T["act2"] = T["think2"] + 0.4
+    T["card2"] = T["act2"] + 0.7
+    T["click2"] = T["card2"] + 1.5           # the cursor presses Send on the card
+    T["sent2"] = T["click2"] + 0.4
+    T["ask3"] = T["sent2"] + dur["sent2"] + 1.5
+    T["think3"] = T["ask3"] + dur["ask3"] + 0.2
+    T["act3"] = T["think3"] + 0.3
+    T["play"] = T["act3"] + 0.8
+    T["played"] = T["play"] + dur["play"] + 0.1
+    T["thanks"] = T["played"] + 1.6
+    T["night"] = T["thanks"] + dur["thanks"] + 0.4
     T["slept"] = T["night"] + dur["night"] + 0.3
-    T["end"] = T["slept"] + 2.6
+    T["end"] = T["slept"] + 2.4
     total = int(T["end"] * RATE) + RATE
     user, raya = np.zeros(total, np.float32), np.zeros(total, np.float32)
-    for k, track in (("wake", user), ("ask", user), ("thanks", user), ("answer", raya), ("night", raya)):
+    for k, (_, v) in lines.items():
+        track = user if v == U else raya
         i = int(T[k] * RATE)
         track[i:i + len(clips[k])] += clips[k] * (0.9 if track is user else 1.0)
     return lines, T, dur, user, raya
@@ -182,8 +215,11 @@ class Session:
         self.W, self.H = W, H
         import memory.config_manager as cm
         import ui as U
+        import ui_conversation
         import ui_face
         import ui_stage
+        from actions.approval import Card, Field, PendingCard
+        self._card_types = (Card, Field, PendingCard)
         cfg = work / "api_keys.json"
         cfg.write_text(json.dumps({"gemini_api_key": "TEST-KEY-not-real-0000000", "os_system": "mac",
                                    "assistant_name": "Raya"}))
@@ -193,6 +229,7 @@ class Session:
         self.clock = VClock()
         ui_stage.time = self.clock
         ui_face.time = self.clock
+        ui_conversation.time = self.clock
         self.app = QApplication.instance() or QApplication(sys.argv)
         self.app.setStyle("Fusion")
         win = self.win = U.MainWindow("face.png")
@@ -213,15 +250,64 @@ class Session:
         self.done: set[str] = set()
         self.ocx = self.ocy = None
         self.mic_spec, self.out_spec = [0.0] * BANDS, [0.0] * BANDS
-        self.was_pressed = False
         self.t0_clock = self.clock.t
         j.set_connection("connected")
         j.set_wake_state("asleep")
         j.set_state("SLEEPING")
-        self.ask_text = self.lines["ask"][0].replace("one twenty eight times seven", "128 × 7")
-        self.answer_text = "128 × 7 = 896. It's on your screen now."
         self.t = 0.0
         self.cursor = (0.0, 0.0, False)
+        self.req = None
+        # where each approval card and its Send button land in the window (measured, then hidden)
+        self.card_rect, self.send_at = {}, {}
+        panel = win._confirm_panel
+        for key in ("mail", "chat"):
+            req = PendingCard(self.make_card(key), 90)
+            panel.show_card(req)
+            panel._card_req = req
+            win._position_confirm_panel()
+            self.app.processEvents()
+            g = panel.geometry()
+            o = panel.mapTo(win, panel.rect().topLeft())
+            self.card_rect[key] = (o.x(), o.y(), g.width(), g.height())
+            b = panel._allow_btn
+            bc = b.mapTo(win, b.rect().center())
+            self.send_at[key] = (bc.x(), bc.y())
+            panel._open = False
+            panel._tick.stop()
+            panel.hide()
+            panel._card_req = None
+        self._flush_deletes()
+
+    def _flush_deletes(self) -> None:
+        """Run pending deleteLater()s (the app's event loop would; this script steps it by hand)."""
+        QApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+        self.app.processEvents()
+
+    def make_card(self, key: str):
+        Card, Field, _ = self._card_types
+        if key == "mail":
+            return Card("Send an e-mail from Gmail", [
+                Field("from", "From", "your Gmail in Chrome", editable=False),
+                Field("to", "To", MAIL["to"], editable=False),
+                Field("subject", "Subject", MAIL["subject"]),
+                Field("body", "Message", MAIL["body"], multiline=True),
+            ], note="Sends from the Gmail window Raya opened in Chrome.", verb="Send", kind="email")
+        return Card("Send a WhatsApp message", [
+            Field("to", "To", CHAT["to"], editable=False),
+            Field("message", "Message", CHAT["message"], multiline=True),
+        ], note="Sends from your WhatsApp desktop app.", verb="Send", kind="whatsapp_message")
+
+    def show_card(self, key: str, call_id: str) -> None:
+        _, _, PendingCard = self._card_types
+        self.req = PendingCard(self.make_card(key), 90)
+        self.j.tool_event(call_id, "mac_action", "approval")
+        self.win._enqueue_confirm(self.req)
+        self._flush_deletes()
+        self.win._confirm_panel._tick.stop()          # the countdown would run on wall-clock time
+
+    def answer_card(self, call_id: str) -> None:
+        self.win._confirm_panel._finish(True)
+        self.j.tool_event(call_id, "mac_action", "done")
 
     def face_centre(self):
         face = self.face
@@ -231,32 +317,30 @@ class Session:
         return cx + o.x(), cy + o.y()
 
     def cursor_at(self, t: float) -> tuple[float, float, bool]:
-        """Cursor keyframes (window px): glide in, hover, pat, drag Raya, rest, double-click."""
+        """Cursor keyframes (window px): glide in, pat Raya, rest, press Send on the WhatsApp card, rest."""
         T, cx, cy = self.T, self.ocx, self.ocy
         R = self.face._base_radius()
+        sx, sy = self.send_at["chat"]
+        x, y, w, h = self.card_rect["mail"]
+        rest = (x + w + 60, y + h - 30)                 # beside the cards, never on them
         keys = [(0.0, cx + R * 3.2, cy + R * 2.2), (T["wake"], cx + R * 1.9, cy + R * 1.2),
-                (T["woke"] + 0.4, cx + R * 1.4, cy - R * 0.5), (T["woke"] + 1.4, cx - R * 1.6, cy - R * 0.9),
-                (T["pat"] - 0.2, cx - R * 0.2, cy - R * 0.55), (T["pat"] + 0.5, cx - R * 0.2, cy - R * 0.55),
-                (T["press"] - 0.25, cx + R * 0.1, cy + R * 0.1), (T["press"], cx + R * 0.1, cy + R * 0.1),
-                (T["release"], cx + R * 1.0, cy - R * 0.45), (T["ask"], cx + R * 2.3, cy + R * 1.6),
-                (T["answered"] - 0.2, cx + R * 2.2, cy + R * 1.5), (T["dbl"] - 0.15, cx + R * 0.2, cy + R * 0.25),
-                (T["dbl"] + 0.8, cx + R * 0.2, cy + R * 0.25), (T["thanks"], cx + R * 2.6, cy + R * 1.9),
-                (T["end"] + 1, cx + R * 2.6, cy + R * 1.9)]
+                (T["woke"] + 0.5, cx + R * 1.4, cy - R * 0.5),
+                (T["pat"] - 0.2, cx - R * 0.2, cy - R * 0.55), (T["pat"] + 0.4, cx - R * 0.2, cy - R * 0.55),
+                (T["ask1"] + 0.4, *rest), (T["card2"] + 0.3, *rest),
+                (T["click2"] - 0.1, sx, sy), (T["click2"] + 0.5, sx, sy),
+                (T["ask3"], *rest), (T["end"] + 1, *rest)]
         for (t0, x0, y0), (t1, x1, y1) in zip(keys, keys[1:]):
             if t0 <= t <= t1:
-                u = (t - t0) / max(1e-6, t1 - t0)
-                e = u if T["press"] <= t0 < T["release"] else ease(u)       # the drag moves at an even speed
-                return x0 + (x1 - x0) * e, y0 + (y1 - y0) * e, T["press"] <= t < T["release"]
+                e = ease((t - t0) / max(1e-6, t1 - t0))
+                return x0 + (x1 - x0) * e, y0 + (y1 - y0) * e, T["click2"] <= t < T["click2"] + 0.12
         return keys[-1][1], keys[-1][2], False
 
     def click_ring(self) -> float:
         T, t = self.T, self.t
-        ring = (t - T["dbl"]) / 0.45 if 0 <= t - T["dbl"] < 0.45 else -1.0
-        if T["press"] <= t < T["press"] + 0.3:
-            ring = (t - T["press"]) / 0.3
-        if 0 <= t - T["pat"] < 0.4:
-            ring = (t - T["pat"]) / 0.4
-        return ring
+        for k, d in (("pat", 0.4), ("click2", 0.45)):
+            if 0 <= t - T[k] < d:
+                return (t - T[k]) / d
+        return -1.0
 
     def _send_mouse(self, kind, x: float, y: float, pressed: bool):
         o = self.face.mapTo(self.win, self.face.rect().topLeft())
@@ -275,6 +359,11 @@ class Session:
         n = int(len(ws) * max(0.0, min(1.0, (self.t - start) / max(0.1, length))) + 0.999)
         return " ".join(ws[:n])
 
+    def _say(self, key: str, t: float) -> None:
+        """Raya's caption while she speaks a line."""
+        if self.T[key] <= t < self.T[key] + self.dur[key]:
+            self.j.set_speaking_text(self._words(self.lines[key][0], self.T[key], self.dur[key]))
+
     def step(self, t: float, dt: float) -> None:
         """Advance the app to time t (seconds from the start of the script)."""
         self.t = t
@@ -287,18 +376,41 @@ class Session:
         self.audio._lv = {**self.audio._lv, "mic_db": mdb, "speech": mdb > -42, "mic_spectrum": self.mic_spec,
                           "out_db": odb, "spectrum": self.out_spec}
         once("woke", T["woke"], lambda: (j.set_wake_state("awake"), j.set_state("LISTENING")))
-        if T["ask"] <= t < T["think"]:
-            j.set_hearing_text(self._words(self.ask_text, T["ask"], self.dur["ask"]))
-        once("think", T["think"], lambda: (j.add_message("user", self.ask_text), j.set_state("THINKING")))
-        once("act", T["act"], lambda: j.tool_event("c1", "computer_task", "started", "Calculator · 128 × 7"))
-        once("acted", T["acted"], lambda: j.tool_event("c1", "computer_task", "done"))
-        once("answer", T["answer"], lambda: j.set_state("SPEAKING"))
-        if T["answer"] <= t < T["answered"]:
-            j.set_speaking_text(self.answer_text)          # the whole answer, so 896 is always visible
-        once("answered", T["answered"], lambda: (j.add_message("assistant", self.answer_text), j.set_state("LISTENING")))
         once("pat_dn", T["pat"], lambda: self._send_mouse(QEvent.Type.MouseButtonPress, *self.cursor_at(t)[:2], True))
         once("pat_up", T["pat"] + 0.08, lambda: self._send_mouse(QEvent.Type.MouseButtonRelease, *self.cursor_at(t)[:2], False))
-        once("dbl", T["dbl"], lambda: self._send_mouse(QEvent.Type.MouseButtonDblClick, *self.cursor_at(t)[:2], True))
+        # each request: heard word by word → thinking → the action runs → Raya answers
+        for n, ask, think in ((1, "ask1", "think1"), (2, "ask2", "think2"), (3, "ask3", "think3")):
+            if T[ask] <= t < T[think]:
+                j.set_hearing_text(self._words(lines[ask][0], T[ask], self.dur[ask]))
+            once(think, T[think], lambda a=ask: (j.add_message("user", lines[a][0]), j.set_state("THINKING")))
+        # 1 · e-mail: drafted in Gmail, shown on her approval card, sent when told to
+        once("act1", T["act1"], lambda: j.tool_event("m1", "mac_action", "started", "Gmail · draft to Maya"))
+        once("card1", T["card1"], lambda: self.show_card("mail", "m1"))
+        once("draft", T["draft"], lambda: j.set_state("SPEAKING"))
+        self._say("draft", t)
+        once("draft_end", T["draft"] + self.dur["draft"], lambda: (j.add_message("assistant", lines["draft"][0]),
+                                                                    j.set_state("LISTENING")))
+        if T["yes1"] <= t < T["send1"]:
+            j.set_hearing_text(lines["yes1"][0])
+        once("send1", T["send1"], lambda: (j.add_message("user", lines["yes1"][0]), self.answer_card("m1")))
+        once("sent1", T["sent1"], lambda: j.set_state("SPEAKING"))
+        self._say("sent1", t)
+        once("sent1_end", T["sent1"] + self.dur["sent1"] + 0.1,
+             lambda: (j.add_message("assistant", "Sent to Maya from Gmail."), j.set_state("LISTENING")))
+        # 2 · WhatsApp: the card comes up, the cursor presses Send
+        once("act2", T["act2"], lambda: j.tool_event("m2", "mac_action", "started", "WhatsApp · Sam"))
+        once("card2", T["card2"], lambda: self.show_card("chat", "m2"))
+        once("click2", T["click2"] + 0.1, lambda: self.answer_card("m2"))
+        once("sent2", T["sent2"], lambda: j.set_state("SPEAKING"))
+        self._say("sent2", t)
+        once("sent2_end", T["sent2"] + self.dur["sent2"] + 0.1,
+             lambda: (j.add_message("assistant", lines["sent2"][0]), j.set_state("LISTENING")))
+        # 3 · YouTube
+        once("act3", T["act3"], lambda: j.tool_event("y1", "youtube_video", "started", SONG))
+        once("play0", T["play"] - 0.05, lambda: j.tool_event("y1", "youtube_video", "done"))
+        once("play", T["play"], lambda: j.set_state("SPEAKING"))
+        self._say("play", t)
+        once("played", T["played"], lambda: (j.add_message("assistant", lines["play"][0]), j.set_state("LISTENING")))
         if T["thanks"] <= t < T["night"]:
             j.set_hearing_text(self._words(lines["thanks"][0], T["thanks"], self.dur["thanks"]))
         once("night0", T["night"] - 0.3, lambda: (j.add_message("user", lines["thanks"][0]), j.set_state("THINKING")))
@@ -307,17 +419,9 @@ class Session:
             j.set_speaking_text(self._words(lines["night"][0], T["night"], self.dur["night"]))
         once("slept", T["slept"], lambda: (j.add_message("assistant", lines["night"][0]),
                                            j.set_wake_state("asleep"), j.set_state("SLEEPING")))
-        # the cursor really drives the face: hover, press, drag, release
+        # the cursor hovers over the face
         cx_, cy_, pressed = self.cursor = self.cursor_at(t)
-        if pressed and not self.was_pressed:
-            self._send_mouse(QEvent.Type.MouseButtonPress, cx_, cy_, True)
-        elif pressed:
-            self._send_mouse(QEvent.Type.MouseMove, cx_, cy_, True)
-        elif self.was_pressed:
-            self._send_mouse(QEvent.Type.MouseButtonRelease, cx_, cy_, False)
-        else:
-            self._send_mouse(QEvent.Type.MouseMove, cx_, cy_, False)
-        self.was_pressed = pressed
+        self._send_mouse(QEvent.Type.MouseMove, cx_, cy_, False)    # her eyes follow it (presses are events above)
         self.app.processEvents()
         self.stage._refresh()
         self.face.advance(dt)
