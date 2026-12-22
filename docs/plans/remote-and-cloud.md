@@ -58,9 +58,10 @@ and a phone that isn't paired is refused.
 
 ## Stage 2: an always-on Raya on Oracle
 
-**Home control doesn't wait for this.** The lights work with the laptop off through a small Cloudflare
-program instead (`cloud/`, built 22 Dec 2026; [how to turn it on](../home-control.md)). It needs no server to look
-after, no Tailscale and no domain, and Cloudflare's free plan covers it. Still to check: a real ESP32 on it for a few days.
+**Home control comes first, on its own small server.** The lights work with the laptop off through `home/server.py`
+on Oracle's free AMD server (built 22 Dec 2026; [how to turn it on](../home-control.md)). It has its own public
+address with a certificate, because the ESP32 can't join Tailscale, and holds nothing but the switches. Still to check:
+the installer on a real Oracle server, and a real ESP32 on it for a few days.
 
 **What Oracle gives free** (its own documentation):
 

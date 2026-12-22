@@ -35,7 +35,7 @@ function unpaired(why) {
       retry = setTimeout(connect, wait); wait = Math.min(wait * 2, 15000);
     };
   }
-  function drop() { const s = ws; ws = null; s?.close(); homeLink(false); }
+  function drop() { const s = ws; ws = null; s?.close(); homeLink(null); }
 
   setInterval(() => {                                    // asking is also how a board that lost power shows as gone
     if (ws?.readyState !== 1 || document.hidden) return;

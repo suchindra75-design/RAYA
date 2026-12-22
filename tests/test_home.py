@@ -249,11 +249,10 @@ class TheBoardsProgram(unittest.TestCase):
     def test_carries_the_cloud_line(self):
         roots = (ROOT / "firmware/raya_home/roots.h").read_text("utf-8")
         self.assertEqual(roots.count("BEGIN CERTIFICATE"), roots.count("END CERTIFICATE"))
-        self.assertGreaterEqual(roots.count("BEGIN CERTIFICATE"), 4)
+        self.assertEqual(roots.count("BEGIN CERTIFICATE"), 2)
         s = self.ino
         self.assertLess(s.index("ws.beginSslWithCA"), s.index("ws.setExtraHeaders"))     # begin resets the headers
         self.assertIn('hmacHex("door")', s)
-        self.assertIn('ws.sendTXT("ping")', s)
 
     def test_relays_are_off_before_the_pins_drive_them(self):
         s = self.ino[self.ino.index("void setup()"):]

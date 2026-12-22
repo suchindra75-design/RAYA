@@ -1,11 +1,14 @@
 """The Home switches in the cloud: who gets in, what is confirmed, and Raya on the Mac using them."""
 import asyncio
 import json
-import os
 import re
-import shutil
+import socket
 import subprocess
+import sys
+import tarfile
+import io
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -35,17 +38,32 @@ class CloudBoard(Board):
             websockets.connect = real
 
 
-@unittest.skipUnless(shutil.which("node"), "needs Node.js")
 class CloudCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
-        self.p = subprocess.Popen(["node", str(ROOT / "tests/cloud_local.mjs"), str(self.port)], stdout=subprocess.PIPE,
-                                  text=True, env={**os.environ, "APP_KEY": APP, "BOARD_SECRET": BOARD})
-        self.addCleanup(self.p.stdout.close)
-        self.addCleanup(self.p.wait)
-        self.addCleanup(self.p.kill)
-        self.assertEqual(self.p.stdout.readline().strip(), "ready")
+        self.keys = Path(self.tmp.name) / "keys.json"
+        self.keys.write_text(json.dumps({"url": self.url, "app_key": APP, "board_secret": BOARD}))
+        self.page = Path(self.tmp.name) / "page"
+        S.build(self.page)
+        self.start()
+        self.addCleanup(self.stop)
+
+    def start(self):
+        self.p = subprocess.Popen([sys.executable, "-m", "home.server", str(self.keys), self.tmp.name, str(self.page), str(self.port)],
+                                  cwd=ROOT, stderr=subprocess.DEVNULL)
+        for _ in range(100):
+            try:
+                return socket.create_connection(("127.0.0.1", self.port), .2).close()
+            except OSError:
+                time.sleep(.05)
+        self.fail("the server didn't start")
+
+    def stop(self):
+        self.p.kill()
+        self.p.wait()
 
     async def call(self, path, body=None, **h):
         h = {k.replace("_", "-"): v for k, v in h.items()} or {"Authorization": f"Bearer {APP}"}
@@ -57,21 +75,21 @@ class CloudCase(unittest.IsolatedAsyncioTestCase):
         return r.status_code, r.json()
 
     async def test_nobody_gets_in_without_a_key(self):
-        n = (await self.call("/__test/calls")).text
-        for path, body in (("/api/state", None), ("/api/live", None), ("/api/home/set", {"id": "fan", "on": True}),
+        for path, body in (("/api/state", None), ("/api/home/set", {"id": "fan", "on": True}),
                            ("/api/home/rename", {"id": "fan", "name": "x"})):
             for h in ({"X": "1"}, {"Authorization": "Bearer wrong"}, {"Cookie": f"__Host-raya_home={APP}"}):
                 self.assertEqual((await self.call(path, body, **h)).status_code, 401, (path, h))
-        self.assertEqual((await self.call("/board", X="1")).status_code, 403)
         self.assertEqual((await self.call("/api/pair", {"key": "wrong"}, Origin=self.url)).status_code, 401)
-        self.assertEqual((await self.call("/__test/calls")).text, n)       # strangers never reach the switches
+        for path, h in (("/api/live", {}), ("/api/live", {"Cookie": "__Host-raya_home=x"}), ("/board", {}), ("/board", {"X-Raya-Board": "x"})):
+            with self.assertRaises(websockets.exceptions.InvalidStatus):
+                await websockets.connect(self.url.replace("http", "ws") + path, additional_headers=h)
 
     async def test_pairing_a_phone(self):
         self.assertEqual((await self.call("/api/pair", {"key": APP}, Origin="https://evil.example")).status_code, 403)
         r = await self.call("/api/pair", {"key": APP}, Origin=self.url)
         c = r.headers["set-cookie"]
         for part in ("HttpOnly", "Secure", "SameSite=Strict"):
-            self.assertIn(part, c)
+            self.assertIn(part.lower(), c.lower())
         self.assertNotIn(APP, c)
         cookie = c.split(";")[0]
         self.assertEqual((await self.call("/api/state", Cookie=cookie)).status_code, 200)
@@ -113,27 +131,41 @@ class CloudCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(b.got, [], "a refused command must not arrive later")
         self.assertGreater(n, 0)
 
-    async def test_still_knows_everything_after_sleeping(self):
+    async def test_names_survive_a_restart_and_switches_do_not_wait(self):
         b = await CloudBoard(self.port).join()
         await self.set(id="fan", on=True)
         await self.call("/api/home/rename", {"id": "light1", "name": "  Bed\n lamp "})
         self.assertEqual((await self.call("/api/home/rename", {"id": "light2", "name": "bed LAMP"})).status_code, 409)
-        await self.call("/__test/sleep", {})
+        self.stop()
+        self.start()
         s = (await self.call("/api/state")).json()
-        self.assertEqual((s["online"], s["devices"][0]["on"], s["devices"][1]["name"]), (True, True, "Bed lamp"))
-        self.assertEqual((await self.set(id="light3", on=True))[0], 200)
-        self.assertEqual(b.on["light3"], 1)
-
-    async def test_a_board_that_lost_power_shows_as_gone(self):
-        b = await CloudBoard(self.port).join()
-        await asyncio.sleep(.1)
-        await self.call("/__test/later", {})
-        self.assertFalse((await self.call("/api/state")).json()["online"])
+        self.assertEqual((s["online"], s["devices"][0]["on"], s["devices"][1]["name"]), (False, None, "Bed lamp"))
         b.task.cancel()
-        await asyncio.gather(b.task, return_exceptions=True)
-        await b.ws.send("ping")
-        self.assertEqual(await b.ws.recv(), "pong")
-        self.assertTrue((await self.call("/api/state")).json()["online"])
+        await CloudBoard(self.port).join()
+        self.assertEqual((await self.set(id="light3", on=True))[0], 200)
+
+    async def test_an_open_phone_sees_changes(self):
+        cookie = (await self.call("/api/pair", {"key": APP}, Origin=self.url)).headers["set-cookie"].split(";")[0]
+        live = self.url.replace("http", "ws") + "/api/live"
+        with self.assertRaises(websockets.exceptions.InvalidStatus):
+            await websockets.connect(live, additional_headers={"Cookie": cookie, "Origin": "https://evil.example"})
+        async with websockets.connect(live, additional_headers={"Cookie": cookie, "Origin": self.url}) as ws:
+            self.assertFalse(json.loads(await ws.recv())["online"])
+            await CloudBoard(self.port).join()
+            await self.set(id="fan", on=True)
+            m = {}
+            while not (m.get("online") and m["devices"][0]["on"]):
+                m = json.loads(await asyncio.wait_for(ws.recv(), 2))
+            await ws.send("look")
+            self.assertEqual(json.loads(await asyncio.wait_for(ws.recv(), 2)), m)
+            self.assertNotIn(BOARD, json.dumps(m))
+
+    async def test_the_page_is_locked_down(self):
+        r = await self.call("/", X="1")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("default-src 'none'", r.headers["content-security-policy"])
+        for path in ("/keys.json", "/home.json", "/../keys.json", "/%2e%2e/keys.json", "/static/"):
+            self.assertEqual((await self.call(path, X="1")).status_code, 404, path)
 
     async def test_a_restarted_board_takes_over(self):
         old = await CloudBoard(self.port).join()
@@ -146,7 +178,7 @@ class CloudCase(unittest.IsolatedAsyncioTestCase):
             path = Path(t) / "home.json"
             H.Hub(path).ensure_secret()
             self.assertIs(type(open_hub(path)), H.Hub)
-            S.save_cloud(H.Hub(path), {"url": "https://x.y.workers.dev", "key": APP})
+            S.save_cloud(H.Hub(path), {"url": "https://raya.example.org", "key": APP, "up": True})
             hub = open_hub(path)
             self.assertIsInstance(hub, CloudHub)
             H.Hub(path)._save()
@@ -175,12 +207,6 @@ class CloudCase(unittest.IsolatedAsyncioTestCase):
 
 
 class Setup(unittest.TestCase):
-    def test_the_same_nine_things_everywhere(self):
-        js = (ROOT / "cloud/worker.js").read_text("utf-8")
-        for d in H.DEFAULT_DEVICES:
-            self.assertIn(re.sub(r"\d", "", d["name"]).strip(), js)
-            self.assertIn(f'kind: "{d["kind"]}"', js)
-
     def test_page_has_every_file_it_asks_for_and_no_secret(self):
         with tempfile.TemporaryDirectory() as t:
             out = Path(t) / "public"
@@ -192,9 +218,31 @@ class Setup(unittest.TestCase):
                 self.assertTrue((out / w[1:]).is_file(), w)
             self.assertFalse([p for p in out.rglob("*") if p.name in ("home.json", "secrets.h", "app.html")])
 
-    def test_finds_the_address(self):
-        self.assertEqual(S.address('{"targets":["https://raya-home.some-one.workers.dev"]}'), "https://raya-home.some-one.workers.dev")
-        self.assertEqual(S.address("{}"), "")
+    def test_sends_only_what_the_server_needs(self):
+        with tarfile.open(fileobj=io.BytesIO(S.bundle("https://raya.example.org", APP, BOARD))) as t:
+            names = {n.removeprefix("raya-home/") for n in t.getnames()}
+            self.assertEqual(t.getmember("raya-home/keys.json").mode & 0o77, 0)
+        self.assertEqual({n for n in names if n.endswith(".py")}, {"home/__init__.py", "home/hub.py", "home/server.py"})
+        self.assertTrue({"install.sh", "raya-home.service", "requirements.txt", "page/index.html"} <= names)
+        self.assertFalse([n for n in names if "secrets" in n or n.endswith(("home.json", "api_keys.json", "app.html"))])
+
+    def test_server_code_needs_nothing_from_the_mac(self):
+        with tempfile.TemporaryDirectory() as t:
+            with tarfile.open(fileobj=io.BytesIO(S.bundle("https://raya.example.org", APP, BOARD))) as tar:
+                tar.extractall(t, filter="data")
+            code = "import sys, home.server; bad = {'PyQt6', 'sounddevice', 'dashboard', 'requests', 'certifi'} & set(sys.modules); sys.exit(str(bad) if bad else 0)"
+            subprocess.run([sys.executable, "-c", code], cwd=Path(t) / "raya-home", check=True)
+
+    def test_installer(self):
+        sh = ROOT / "cloud/install.sh"
+        subprocess.run(["bash", "-n", str(sh)], check=True)
+        for bad in ("a;reboot", "$(id)", "A B", ""):
+            self.assertNotEqual(subprocess.run(["bash", str(sh), bad], capture_output=True).returncode, 0)
+        import importlib.metadata as md
+        for line in (ROOT / "cloud/requirements.txt").read_text().splitlines():
+            if line and not line.startswith("#"):
+                name, v = line.split("==")
+                self.assertEqual(md.version(name), v, "the server should run what the tests ran")
 
 
 if __name__ == "__main__":

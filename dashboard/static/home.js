@@ -12,7 +12,7 @@
 
   function draw() {
     const { devices, online, ready } = home, on = devices.filter(d => d.on).length;
-    $('homestate').textContent = note || (renaming ? 'Tap a name to change it. Raya uses these names too.' : !linked ? 'Can’t reach Raya. Trying again…'
+    $('homestate').textContent = note || (renaming ? 'Tap a name to change it. Raya uses these names too.' : linked === null ? 'Connecting…' : !linked ? 'Can’t reach Raya. Trying again…'
       : !ready ? 'No ESP32 set up yet. The switches work once it’s connected.'
       : !online ? 'The ESP32 isn’t connected. Check its power and Wi-Fi.'
       : !on ? 'Everything is off' : on === 1 ? `${devices.find(d => d.on).name} is on` : `${on} things are on`);
@@ -89,7 +89,7 @@
   };
   $('rename').onclick = () => { renaming = !renaming; note = ''; build(); draw(); };
 
-  let linked = false;
+  let linked = null;                                     // null while connecting, before we know
   window.homeChanged = m => { home = m; draw(); };
   window.homeLink = up => { linked = up; draw(); };
   draw();

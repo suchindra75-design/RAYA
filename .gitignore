@@ -33,7 +33,3 @@ docs/portfolio/*.cues.json
 config/home.json
 config/home.tmp
 firmware/**/secrets.h
-
-# Built by tools/home_cloud_setup.py
-cloud/public/
-cloud/.wrangler/

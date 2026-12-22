@@ -36,7 +36,7 @@ Device devices[] = {
 WebSocketsClient ws;
 String nonce;
 bool joined = false, started = false;
-uint32_t lastWifiTry = 0, lastLookup = 0, lastPing = 0;
+uint32_t lastWifiTry = 0, lastLookup = 0;
 
 String randomHex(size_t bytes) {
   String s;
@@ -181,8 +181,4 @@ void loop() {
     if (!started) { delay(2000); return; }
   }
   ws.loop();
-  if (joined && millis() - lastPing > 20000) {          // a sleeping server only notices these
-    lastPing = millis();
-    ws.sendTXT("ping");
-  }
 }
