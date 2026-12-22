@@ -20,6 +20,18 @@ def has_permission() -> bool:
         return True
 
 
+LOCKED = ("The Mac's screen is locked, so nothing on it can be clicked or typed. It was NOT done. Tell the user "
+          "to unlock the Mac first; answering questions and searching still work.")
+
+
+def is_locked() -> bool:
+    try:
+        d = Quartz.CGSessionCopyCurrentDictionary()
+        return bool(d and d.get("CGSSessionScreenIsLocked"))
+    except Exception:
+        return False
+
+
 def request_permission() -> bool:
     try:
         return bool(Quartz.CGRequestScreenCaptureAccess())

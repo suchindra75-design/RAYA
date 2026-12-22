@@ -5,7 +5,8 @@ can't be undone: sending, calling, posting, buying, deleting.
 A card shows exactly what will happen, with the fields the person may change
 (recipient, message, subject…). It is answered by
 
-  * a click on Allow / Deny in Raya's window, or
+  * a click on Allow / Deny in Raya's window,
+  * a tap on a paired phone that shows the same card (dashboard/server.py), or
   * the person's own words, spoken or typed while the card is open
     ("yes send it", "no", "change it to 6 pm"), judged by review_reply().
 
@@ -69,7 +70,7 @@ class Card:
 class Decision:
     approved: bool
     values: dict[str, str]
-    by: str = "click"           # click | voice | text | timeout | no_ui
+    by: str = "click"           # click | voice | text | phone | timeout | no_ui
 
 
 class PendingCard:
@@ -92,6 +93,18 @@ class PendingCard:
             self.decision = Decision(approved, self.card.values(), by)
             self.event.set()
             return True
+
+    def answer_if(self, unchanged, by: str) -> str:
+        """Approve only if `unchanged()` still holds, checked together with the answer so an
+        edit can't slip in between. Returns ok | changed | gone."""
+        with self._lock:
+            if self.event.is_set():
+                return "gone"
+            if not unchanged():
+                return "changed"
+            self.decision = Decision(True, self.card.values(), by)
+            self.event.set()
+            return "ok"
 
     def _apply(self, values: dict) -> list[str]:
         changed = []

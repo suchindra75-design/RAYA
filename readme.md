@@ -41,7 +41,7 @@ Raya is a personal assistant built on the Mark XLIX foundation. Rather than addi
 | 🎬 YouTube Control | Search, play, and control YouTube playback by voice |
 | 🖱️ Desktop Control | Taskbar, window management, and desktop-level operations |
 | 🧑‍💻 Silent Language Memory | Detects spoken language on first use and saves it — all future sessions adapt automatically |
-| 📱 Remote Dashboard | Control the assistant from your phone via QR code pairing |
+| 📱 Remote Dashboard | Talk to Raya and approve her actions from your phone, on the same Wi-Fi or [from anywhere](docs/phone-remote.md) |
 
 ---
 

@@ -17,8 +17,8 @@ import threading
 import time
 
 import numpy as np
-from PyQt6.QtCore import QRectF, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QFont, QPainter, QPen
+from PyQt6.QtCore import QRectF, Qt, QTimer, QUrl, pyqtSignal
+from PyQt6.QtGui import QDesktopServices, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (QComboBox, QFrame, QGridLayout, QHBoxLayout, QLineEdit, QPushButton,
                              QScrollArea, QSizePolicy, QSlider, QStackedWidget, QVBoxLayout, QWidget)
 
@@ -49,6 +49,7 @@ class SettingsController:
     def open_pairing(self) -> None: ...
     def forget_phones(self) -> int: return 0
     def stop_remote(self) -> None: ...
+    def set_always_available(self, on: bool) -> None: ...
     def toast(self, title: str, body: str = "", tone: str = "neutral") -> None: ...
 
 
@@ -922,9 +923,20 @@ class VoicePane(Pane):
 
 class RemotePane(Pane):
     def __init__(self, ctl: SettingsController):
-        super().__init__("Remote", "Control the assistant from your phone on the same Wi-Fi. The server only runs "
-                         "while you use it and turns itself off after 15 minutes without a phone.")
+        super().__init__("Remote", "Talk to Raya, send her jobs and approve them from your phone. On the same Wi-Fi "
+                         "this works by itself: it runs while you use it and turns off after 15 minutes without a phone.")
         self.ctl = ctl
+        self.always = Toggle(False)
+        self.always.toggled.connect(self._always)
+        self.lay.addWidget(self._row("Always available", "Reach Raya from anywhere, not just this Wi-Fi. Uses "
+                                     "Tailscale, a private link between your own devices. Keeps the Mac awake while "
+                                     "it's plugged in with the lid open.", self.always))
+        self.link = label("", 11.5, C.TEXT_MED, wrap=True); self.lay.addWidget(self.link)
+        self.link_btn = button("", "secondary", 30); self.link_btn.clicked.connect(self._open_link)
+        lr = QHBoxLayout(); lr.addWidget(self.link_btn); lr.addStretch()
+        lw = QWidget(); lw.setLayout(lr); self.link_row = lw; self.lay.addWidget(lw)
+        self._link_url = ""
+        self.lay.addSpacing(8)
         self.state = label("", 13.5, C.TEXT, QFont.Weight.Medium)
         self.detail = label("", 11.5, C.TEXT_MED, wrap=True)
         self.lay.addWidget(self.state); self.lay.addWidget(self.detail)
@@ -937,8 +949,9 @@ class RemotePane(Pane):
         row.addStretch()
         w = QWidget(); w.setLayout(row); self.lay.addSpacing(10); self.lay.addWidget(w)
         self.lay.addSpacing(14)
-        self.lay.addWidget(label("Pairing uses a one-time code (valid 10 minutes). The connection is encrypted with a "
-                                 "certificate made on this Mac; your phone will ask you to accept it once.",
+        self.lay.addWidget(label("Pairing uses a one-time code (valid 10 minutes). Sending, calling and deleting still "
+                                 "wait for your approval, here or on the phone. On the same Wi-Fi your phone asks you "
+                                 "once to accept a certificate made on this Mac.",
                                  11, C.TEXT_DIM, wrap=True))
         self.finish()
         self._t = QTimer(self); self._t.timeout.connect(self.refresh); self._t.start(1000)
@@ -948,9 +961,19 @@ class RemotePane(Pane):
         st = self.ctl.remote_status()
         if not st.get("available", True):
             self.state.setText("Unavailable"); self.detail.setText(st.get("reason", ""))
-            for b in (self.pair, self.forget, self.off):
+            for b in (self.pair, self.forget, self.off, self.always):
                 b.setEnabled(False)
+            self.link.hide(); self.link_row.hide()
             return
+        on, link = bool(st.get("always_on")), st.get("link") or {}
+        if self.always.isChecked() != on:
+            self.always.set_quietly(on)
+        state = link.get("state", "off")
+        text = "Ready. Your phone can reach Raya from anywhere." if state == "on" else link.get("message", "")
+        self.link.setText(text); self.link.setVisible(on and bool(text))
+        self._link_url = link.get("action_url", "")
+        self.link_btn.setText({"missing": "Get Tailscale", "consent": "Allow HTTPS in Tailscale"}.get(state, "Open"))
+        self.link_row.setVisible(on and bool(self._link_url))
         if st.get("running"):
             n = st.get("phones", 0)
             self.state.setText("On" + (f" · {n} phone{'s' if n != 1 else ''} connected" if n else " · waiting for a phone"))
@@ -958,8 +981,16 @@ class RemotePane(Pane):
         else:
             self.state.setText("Off")
             self.detail.setText("Show a pairing code to turn it on.")
-        self.forget.setEnabled(bool(st.get("running")))
+        self.forget.setEnabled(bool(st.get("running") or st.get("remembered")))
         self.off.setEnabled(bool(st.get("running")))
+
+    def _always(self, on: bool):
+        self.ctl.set_always_available(on)
+        self.refresh()
+
+    def _open_link(self):
+        if self._link_url.startswith("https://"):
+            QDesktopServices.openUrl(QUrl(self._link_url))
 
     def _forget(self):
         n = self.ctl.forget_phones()

@@ -1500,6 +1500,7 @@ class MainWindow(QMainWindow):
         self.on_remote_status = None           # () -> dict, set by main
         self.on_forget_phones = None           # () -> int
         self.on_stop_remote = None             # () -> None
+        self.on_always_available = None        # (bool) -> None
         self._last_err_toast = 0.0
 
         self._clock_tmr = QTimer(self)
@@ -2280,9 +2281,10 @@ class MainWindow(QMainWindow):
         self._update_scrim()
 
     def _on_card_done(self, req):
-        """A card was answered outside the panel (voice or typed reply): close it."""
+        """A card was answered outside the panel (voice, typed reply or phone): close it."""
         if self._confirm_active is req:
-            self._confirm_panel._finish(bool(req.decision and req.decision.approved))
+            d = getattr(req, "decision", None)
+            self._confirm_panel._finish(bool(d.approved if d is not None else getattr(req, "approved", False)))
 
     def _on_confirm_answered(self, approved: bool):
         req = self._confirm_active
@@ -2754,6 +2756,10 @@ class MainWindow(QMainWindow):
         if self.on_stop_remote:
             self.on_stop_remote()
 
+    def set_always_available(self, on: bool) -> None:
+        if self.on_always_available:
+            self.on_always_available(on)
+
     def toast(self, title: str, body: str = "", tone: str = "neutral") -> None:
         self.toasts.show_toast(title, body, tone)
 
@@ -2911,7 +2917,20 @@ class RayaUI:
     def gate_event(self, action: str, label: str, score) -> None:
         self._win._gate_sig.emit(action, label, score)
 
-    def set_remote_providers(self, status_fn, forget_fn, stop_fn) -> None:
+    def set_approval_listener(self, fn) -> None:
+        """fn(req) is told about every approval as it starts waiting (worker thread)."""
+        self._on_approval = fn
+
+    def _tell_approval(self, req) -> None:
+        fn = getattr(self, "_on_approval", None)
+        if fn is not None:
+            try:
+                fn(req)
+            except Exception as e:              # the phone is a second place to answer, never a blocker
+                print(f"[Confirm] couldn't show the card on the phone: {e}")
+
+    def set_remote_providers(self, status_fn, forget_fn, stop_fn, always_fn=None) -> None:
+        self._win.on_always_available = always_fn
         self._win.on_remote_status = status_fn
         self._win.on_forget_phones = forget_fn
         self._win.on_stop_remote = stop_fn
@@ -2928,9 +2947,11 @@ class RayaUI:
             return False
         req = _ConfirmRequest(title, detail, timeout)
         self._win._confirm_sig.emit(req)
+        self._tell_approval(req)
         # Small grace period beyond the visible countdown.
         if not req.event.wait(req.timeout + 3):
             req.answer(False)
+        self._win._card_done_sig.emit(req)      # answered on the phone: close the panel here
         return req.approved
 
     def review_card(self, req) -> None:
@@ -2945,6 +2966,7 @@ class RayaUI:
             self._win._card_done_sig.emit(req)
         threading.Thread(target=_watch, daemon=True).start()
         self._win._confirm_sig.emit(req)
+        self._tell_approval(req)
 
     def set_state(self, state: str):
         self._win._state_sig.emit(state)

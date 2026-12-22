@@ -197,3 +197,13 @@ def get_audio_settings() -> dict:
 
 def save_audio_settings(settings: dict) -> None:
     update_config({"audio": settings})
+
+
+def get_remote_always_on() -> bool:
+    """Phone access from anywhere (Settings → Remote). Off unless turned on."""
+    r = load_api_keys().get("remote")
+    return bool(r.get("always_on")) if isinstance(r, dict) else False
+
+
+def save_remote_always_on(on: bool) -> None:
+    update_config({"remote": {"always_on": bool(on)}})

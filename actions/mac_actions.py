@@ -27,6 +27,10 @@ ACTIONS = ("whatsapp_message", "whatsapp_call", "phone_call", "facetime_call", "
 RISKY = {"whatsapp_message", "whatsapp_call", "phone_call", "facetime_call", "imessage", "email"}
 
 
+# Done by talking to the app directly, so a locked screen doesn't matter.
+WORKS_LOCKED = {"calendar_event", "note", "music", "imessage"}
+
+
 class NeedsInput(Exception):
     """Something only the person can settle (which of two contacts, a missing address)."""
 
@@ -193,6 +197,10 @@ def run(action: str, args: dict, player=None) -> str:
     if not IS_MAC:
         return "These app actions only work on macOS."
     action = (action or "").strip().lower()
+    if action not in WORKS_LOCKED:
+        from actions.mac import screen
+        if screen.is_locked():
+            return screen.LOCKED
     to = str(args.get("to") or args.get("receiver") or "").strip()
     text = str(args.get("text") or args.get("message") or args.get("body") or "").strip()
     send = _truthy(args.get("send"), True)

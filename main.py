@@ -60,6 +60,7 @@ from actions.game_updater      import game_updater
 from actions.system_monitor    import SystemMonitor, get_system_status
 from actions.proactive         import ProactiveEngine
 from actions.web_search        import _news as _fetch_news_sync
+from memory.config_manager     import get_remote_always_on, save_remote_always_on
 from memory.config_manager     import get_brief_enabled, get_audio_settings, get_voice_name, get_speaking_style, get_voice_gate
 from audio.engine              import AudioEngine, AudioSettings
 from actions.confirm           import DECLINED, preview, request_confirmation
@@ -808,12 +809,20 @@ class RayaLive:
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
+        self._phone_input_at      = -1e9    # monotonic time of the last word or sound from the phone
+        self._input_from_phone    = False   # the last thing said or typed came from the phone
+        self._phone_play_until    = 0.0     # monotonic time the phone finishes playing what it was sent
+        self._remote_link: dict   = {"state": "off", "message": "", "action_url": ""}
+        self._remote_ev: asyncio.Event | None = None
+        self._remote_owner        = None    # (this Mac's Tailscale name, account) the page was opened for
+        self._caffeinate          = None    # keeps the Mac awake while phones can reach it
         self._pending_vision       = None    # (img_bytes, mime_type, question, angle) to inject after tool response
         self._vision_cam_active    = False   # True if camera was opened for vision → auto-close after response
         self._vision_close_pending = False   # True after vision injected; next turn_complete closes camera
         self._vision_last_time     = 0.0     # monotonic time of last screen_process call (cooldown guard)
         self._vision_busy          = False   # True while a vision capture/inject cycle is in flight
         self._interrupted          = False   # True while draining audio after user interrupt
+        self._answering            = False   # Gemini is still sending the current answer
         self.ui.on_text_command   = self._on_text_command
         self.ui.on_remote_clicked = self._make_remote_key
         self.ui.on_interrupt      = self.interrupt
@@ -905,6 +914,9 @@ class RayaLive:
                 "Run: pip install fastapi \"uvicorn[standard]\" cryptography"
             )
             return None
+        if self._dashboard.private_url:              # "Always available": the address that works anywhere
+            url, key = self._dashboard.private_url, self._dashboard.new_key()
+            return url, key, f"{url}/auto-login?key={key}", f"{url.removeprefix('https://')}/login"
         if not self._dashboard.running:
             # The server only runs while you're using it: start it now.
             if not self._loop:
@@ -925,6 +937,7 @@ class RayaLive:
         return url, key, f"{url}/auto-login?key={key}", manual
 
     def _on_text_command(self, text: str):
+        self._input_from_phone = False               # typed here, so she answers here
         # A typed reply while an approval card is open answers the card ("yes",
         # "cancel", "change the time to 6"). Anything else goes on to Gemini.
         if cards.pending() is not None:
@@ -958,7 +971,10 @@ class RayaLive:
 
     def interrupt(self) -> None:
         """Stop Raya mid-speech: flush the speaker within ~10 ms and open the mic."""
-        self._interrupted = True
+        # Drop the rest of this answer, if there is any still to come. Gemini sends
+        # speech faster than it plays: once it's all here, the next answer is a new one.
+        self._interrupted = self._answering or self._awaiting_reply
+        self._quiet_phone()
         if self.audio:
             self.audio.flush()
             print("[Raya] ✋ Interrupted — playback flushed")
@@ -966,6 +982,35 @@ class RayaLive:
         if self._turn_done_event:
             self._turn_done_event.clear()
         self.ui.write_log("SYS: Interrupted — listening...")
+
+    # ── Raya's voice: here, or on the phone that's talking to her ───────────
+
+    def _reply_goes_to_phone(self) -> bool:
+        """She answers where she was spoken to: the phone, if it asked and plays sound."""
+        d = self._dashboard
+        return bool(d and d.has_speaker and (self._phone_active or self._input_from_phone))
+
+    def _play_on_phone(self, pcm24: bytes) -> None:
+        self._dashboard.send_voice(pcm24)
+        now = time.monotonic()
+        self._phone_play_until = max(now + 0.25, self._phone_play_until) + len(pcm24) / 2 / 24000
+
+    def _quiet_phone(self) -> None:
+        """Stop her voice on the phone. Safe from any thread."""
+        self._phone_play_until = 0.0
+        if self._dashboard and self._loop:
+            try:
+                here = asyncio.get_running_loop() is self._loop
+            except RuntimeError:
+                here = False
+            if here:                                 # now, before any new sound is queued behind it
+                self._dashboard.flush_voice()
+            else:
+                self._loop.call_soon_threadsafe(self._dashboard.flush_voice)
+
+    def _phone_may_echo(self) -> bool:
+        """She is talking out of the phone, or just stopped: its mic may be hearing her."""
+        return time.monotonic() - self._phone_play_until < 0.5
 
     def speak(self, text: str):
         if not self._loop or not self.session:
@@ -1405,6 +1450,7 @@ class RayaLive:
                 self._set_wake_ui("asleep")
             return
         self._sleeping = True
+        self._quiet_phone()
         if self.audio:
             self.audio.flush()
 
@@ -1441,7 +1487,8 @@ class RayaLive:
             if busy:
                 self._last_activity = now
                 continue
-            idle_since = max(self._last_activity, self._last_user_speech, self._speaking_ended)
+            idle_since = max(self._last_activity, self._last_user_speech, self._speaking_ended,
+                             self._phone_play_until)
             if now - idle_since > w.awake_s:
                 print(f"[Raya] {w.awake_s:.0f} s with nothing going on — going to sleep")
                 self._sleeping = True
@@ -1568,7 +1615,7 @@ class RayaLive:
         if req is None:
             return
         # Ignore what may be Raya's own voice coming back through the speakers.
-        if self._is_speaking or time.monotonic() - self._speaking_ended < 0.8:
+        if self._is_speaking or time.monotonic() - self._speaking_ended < 0.8 or self._phone_may_echo():
             return
         self._approval_buf.append(piece)
         if self._approval_task and not self._approval_task.done():
@@ -1816,9 +1863,12 @@ class RayaLive:
                             "ts": datetime.now().isoformat(),
                         }))
 
+                to_phone: bool | None = None          # where this answer is played
+
                 async for response in session.receive():
 
                     if response.data:
+                        self._answering = True
                         if self._interrupted:
                             pass  # discard: interrupted
                         else:
@@ -1829,7 +1879,11 @@ class RayaLive:
                             if not self._reply_timed:
                                 self._reply_timed = True
                                 self._log_latency("Raya started answering")
-                            if self.audio:
+                            if to_phone is None:                   # decided once per answer
+                                to_phone = self._reply_goes_to_phone()
+                            if to_phone and self._dashboard.has_speaker:
+                                self._play_on_phone(response.data)
+                            elif self.audio:
                                 self.audio.play(response.data)     # non-blocking
 
                     if response.server_content:
@@ -1837,9 +1891,13 @@ class RayaLive:
 
                         # Gemini stopped its answer because it heard the user:
                         # stop the speaker now instead of finishing the queue.
-                        if getattr(sc, "interrupted", False) and self.audio:
-                            self.audio.flush()
-                            self.set_speaking(False)
+                        if getattr(sc, "interrupted", False):
+                            to_phone, self._answering = None, False
+                            if self._phone_play_until > time.monotonic():
+                                self._quiet_phone()
+                            if self.audio:
+                                self.audio.flush()
+                                self.set_speaking(False)
 
                         if sc.output_transcription and sc.output_transcription.text:
                             txt = _clean_piece(sc.output_transcription.text)
@@ -1856,11 +1914,14 @@ class RayaLive:
                                 in_buf.append(txt)
                                 self._reply_timed = False
                                 self._last_user_speech = time.monotonic()
+                                # Words can arrive a few seconds after the phone's mic stops.
+                                self._input_from_phone = time.monotonic() - self._phone_input_at < 6
                                 self._hear_while_card_open(txt)
                                 if hasattr(self.ui, "set_hearing_text"):
                                     self.ui.set_hearing_text(_join_pieces(in_buf))
 
                         if sc.turn_complete:
+                            to_phone, self._answering = None, False
                             self._awaiting_reply = False
                             if self._turn_done_event:
                                 self._turn_done_event.set()
@@ -2137,6 +2198,19 @@ class RayaLive:
 
     async def _relay_phone_audio(self) -> None:
         """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
+        self._phone_active = self._phone_turn = False    # nothing carries over from the last session
+
+        def _end_turn():
+            """The phone stopped sending: give the PC mic back and let Gemini answer."""
+            self._phone_active = False
+            if self._phone_turn:
+                self._phone_turn = False
+                if self._gate_manual:
+                    self._put_out({"activity": "end"})
+                else:                                    # Gemini listens for a pause to answer
+                    for _ in range(10):
+                        self._put_out({"data": bytes(3200), "mime_type": "audio/pcm"})
+
         while True:
             dashboard = self._dashboard
             if not dashboard:
@@ -2147,25 +2221,40 @@ class RayaLive:
                 chunk = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
                 # No audio for 1 s → phone mic inactive, give PC mic back
-                self._phone_active = False
-                if self._phone_turn:
-                    self._phone_turn = False
-                    self._put_out({"activity": "end"})
+                _end_turn()
+                continue
+            if time.monotonic() - chunk.pop("at", 0) > 30:
+                continue                                 # said while she couldn't connect: too late to act on
+            if not chunk["data"]:                        # the phone says: that was all
+                _end_turn()
                 continue
             self._phone_active = True   # phone is streaming — silence PC mic
+            self._phone_input_at = time.monotonic()
             with self._speaking_lock:
                 speaking = self._is_speaking
-            if not speaking and not self.ui.muted and self.out_queue:
+            # Mute is about this computer's mic. The phone only sends sound while its
+            # owner has tapped Talk on it, so that still counts.
+            if not speaking and not self._phone_may_echo() and self.out_queue:
                 # The phone is a signed-in device, so its audio skips the voice
                 # check; with the gate on, Gemini still needs turn markers.
-                if self._gate_manual and not self._phone_turn:
-                    self._phone_turn = True
-                    self._put_out({"activity": "start"})
+                if not self._phone_turn:
+                    self._phone_turn = self._input_from_phone = True
+                    if self._gate_manual:
+                        self._put_out({"activity": "start"})
+                for _ in range(100):                     # words said while she was waking up: keep them all
+                    if not self.out_queue.full():
+                        break
+                    await asyncio.sleep(0.01)
                 self._put_out(chunk)
 
-    def _on_phone_connected(self) -> None:
+    def _wake_from_phone(self) -> None:
+        """The phone sent something: wake up for it."""
+        self._last_activity = time.monotonic()
         if self.wake is not None and self.wake.state == "asleep":
             self.wake.wake("phone", "phone", command=True)
+
+    def _on_phone_connected(self) -> None:
+        self._wake_from_phone()
         self.ui.write_log("SYS: Phone connected via Remote Dashboard.")
         self.ui.notify_phone_connected()
 
@@ -2184,21 +2273,121 @@ class RayaLive:
         d = self._dashboard
         if d is None:
             return {"available": False, "reason": "The phone dashboard isn't available (fastapi/uvicorn missing)."}
-        return {"available": True, "running": d.running, "phones": len(d._clients),
-                "remembered": len(d._device_sessions), "url": d.get_url() if d.running else ""}
+        return {"available": True, "running": d.running or bool(d.private_url), "phones": len(d._clients),
+                "remembered": d.remembered,
+                "url": d.private_url or (d.get_url() if d.running else ""),
+                "always_on": get_remote_always_on(), "link": dict(self._remote_link)}
 
     def _forget_phones(self) -> int:
         d = self._dashboard
         if d is None:
             return 0
-        n = len(d._device_sessions)
-        d._device_sessions.clear()
+        n = d.remembered
+        if self._loop is not None:
+            asyncio.run_coroutine_threadsafe(d.forget_phones(), self._loop)
         return n
 
     def _stop_remote(self) -> None:
+        """Turn off now: both ways in, and "Always available" stays off until it's switched on again."""
+        self._set_always_available(False)
         d = self._dashboard
         if d is not None and self._loop is not None:
             asyncio.run_coroutine_threadsafe(d.stop("turned off from Settings"), self._loop)
+
+    # ── "Always available": phones reach Raya from anywhere (dashboard/tailnet.py) ──
+
+    def _set_always_available(self, on: bool) -> None:
+        """Settings switch (GUI thread)."""
+        if on != get_remote_always_on():
+            save_remote_always_on(on)
+        if on and self._remote_link["state"] != "on":
+            self._remote_link = {"state": "working", "message": "Setting up…", "action_url": ""}
+        if self._loop is not None and self._remote_ev is not None:
+            self._loop.call_soon_threadsafe(self._remote_ev.set)
+
+    async def _keep_remote_link(self) -> None:
+        """Make the link match the switch, for as long as Raya runs: Tailscale may start
+        after Raya, be signed out, or need the owner's OK first."""
+        loop = asyncio.get_running_loop()
+        self._remote_ev = asyncio.Event()
+        host = ""
+        while True:
+            self._remote_ev.clear()
+            try:
+                if get_remote_always_on():
+                    host = await self._remote_link_up(loop) or host
+                elif self._dashboard.private_url or self._remote_link["state"] != "off":
+                    await self._remote_link_down(loop, host)
+                    self._remote_link = {"state": "off", "message": "", "action_url": ""}
+            except Exception as e:
+                print(f"[Remote] {e!r}")
+                self._remote_link = {"state": "error", "message": str(e)[:160], "action_url": ""}
+            self._keep_awake(bool(self._dashboard.private_url))
+            wait = 60 if self._remote_link["state"] in ("on", "off") else 10
+            try:
+                await asyncio.wait_for(self._remote_ev.wait(), timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _remote_link_up(self, loop) -> str:
+        from dashboard import server as dash, tailnet
+        d = self._dashboard
+
+        def _say(state, message, action_url=""):
+            if state != self._remote_link["state"] and state != "on":
+                self.ui.write_log(f"SYS: Phone access from anywhere — {message}")
+            self._remote_link = {"state": state, "message": message, "action_url": action_url}
+
+        t = await loop.run_in_executor(None, tailnet.status)
+        if t.state != "ready":
+            await d.stop_private()
+            _say(t.state, t.message, tailnet.DOWNLOAD_URL if t.state == "missing" else "")
+            return ""
+        if self._remote_owner not in (None, (t.host, t.owner)):
+            await d.stop_private()                   # signed in as someone else: start over
+        ok, msg = await d.start_private(t.host, t.owner)
+        if not ok:
+            _say("error", msg)
+            return ""
+        self._remote_owner = (t.host, t.owner)
+        link = await loop.run_in_executor(None, tailnet.enable, t.host, dash.PRIVATE_PORT)
+        if not link.ok:
+            d.set_private_url("")
+            _say("consent" if link.consent_url else "error", link.message, link.consent_url)
+            return t.host
+        if d.private_url != link.url:
+            d.set_private_url(link.url)
+            await d.stop("Always available is on")   # one way in at a time: nothing stays open on the Wi-Fi
+            self.ui.write_log(f"SYS: Phone access from anywhere is on — {link.url}")
+        _say("on", "")
+        return t.host
+
+    async def _remote_link_down(self, loop, host: str) -> None:
+        from dashboard import server as dash, tailnet
+        await self._dashboard.stop_private()
+        if host:
+            await loop.run_in_executor(None, tailnet.disable, host, dash.PRIVATE_PORT)
+        self.ui.write_log("SYS: Phone access from anywhere is off.")
+
+    def _keep_awake(self, on: bool) -> None:
+        """Stop the Mac from sleeping while phones can reach it. Only on mains power
+        (caffeinate -s), the screen still turns off and locks, and it ends with Raya."""
+        p = self._caffeinate
+        running = p is not None and p.poll() is None
+        if on and not running and _platform.system() == "Darwin":
+            try:
+                self._caffeinate = _subprocess.Popen(["/usr/bin/caffeinate", "-s", "-w", str(os.getpid())])
+            except OSError as e:
+                print(f"[Remote] Couldn't keep the Mac awake: {e}")
+        elif not on and running:
+            p.terminate()
+            self._caffeinate = None
+
+    def _show_card_on_phone(self, req) -> None:
+        """An approval is waiting (worker thread): show it on the phones too."""
+        d = self._dashboard
+        if d is not None and self._loop is not None:
+            asyncio.run_coroutine_threadsafe(d.track_card(req), self._loop)
 
     async def _watch_remote(self) -> None:
         last = None
@@ -2207,7 +2396,7 @@ class RayaLive:
             d = self._dashboard
             if d is None:
                 continue
-            cur = (d.running, len(d._clients))
+            cur = (d.running or bool(d.private_url), len(d._clients))
             if cur != last:
                 last = cur
                 self.ui.update_remote(*cur)
@@ -2226,8 +2415,19 @@ class RayaLive:
                 )
                 if not text:
                     continue
-                # Wait up to 8s for session to become ready after a wake
-                for _ in range(80):
+                self._input_from_phone = True
+                self._last_user_speech = time.monotonic()
+                # Words typed while an approval card is open answer the card.
+                req = cards.pending()
+                if req is not None:
+                    r = await asyncio.get_running_loop().run_in_executor(
+                        None, lambda: cards.review_reply(text, req))
+                    if r.get("handled"):
+                        if r.get("say"):
+                            await dashboard.broadcast({"type": "log", "speaker": "raya", "text": r["say"]})
+                        continue
+                # Wait for the session to become ready after a wake
+                for _ in range(200):
                     if self.session:
                         break
                     await asyncio.sleep(0.1)
@@ -2238,7 +2438,10 @@ class RayaLive:
                     )
                     self.ui.write_log(f"[Web]: {text}")
                 else:
-                    print(f"[Dashboard] Dropped command (no session): {text}")
+                    print("[Dashboard] Dropped a command: no session after 20 s")
+                    await dashboard.broadcast({"type": "sys", "text":
+                                               "Raya couldn't connect, so that wasn't done. Try again in a moment."},
+                                              keep=False)
             except asyncio.TimeoutError:
                 pass
             except Exception as e:
@@ -2302,15 +2505,24 @@ class RayaLive:
             self._dashboard = DashboardServer()
             self._dashboard.set_connect_callback(self._on_phone_connected)
             self._dashboard.set_log_callback(self.ui.write_log)
+            self._dashboard.set_wake_callback(self._wake_from_phone)
+            self._dashboard.set_interrupt_callback(self.interrupt)
+            if hasattr(self.ui, "set_approval_listener"):
+                self.ui.set_approval_listener(self._show_card_on_phone)
             # Runs for the whole lifetime, not just inside an active session
             t = asyncio.create_task(self._process_dashboard_commands())
             self._bg_tasks.add(t)
             t.add_done_callback(self._bg_tasks.discard)
             if hasattr(self.ui, "set_remote_providers"):
-                self.ui.set_remote_providers(self._remote_status, self._forget_phones, self._stop_remote)
+                self.ui.set_remote_providers(self._remote_status, self._forget_phones, self._stop_remote,
+                                             self._set_always_available)
                 t2 = asyncio.create_task(self._watch_remote())
                 self._bg_tasks.add(t2)
                 t2.add_done_callback(self._bg_tasks.discard)
+            if not os.environ.get("RAYA_TEST_INPUT_DIR"):    # a test instance never opens a link
+                t3 = asyncio.create_task(self._keep_remote_link())
+                self._bg_tasks.add(t3)
+                t3.add_done_callback(self._bg_tasks.discard)
         except Exception as e:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
@@ -2365,6 +2577,7 @@ class RayaLive:
                     self._vision_busy          = False
                     self._vision_last_time     = 0.0
                     self._interrupted          = False
+                    self._answering            = False
 
                     self._session_started = time.monotonic()
                     if self._prewarm_session:

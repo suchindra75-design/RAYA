@@ -1,18 +1,29 @@
 """
 dashboard/server.py — Raya phone remote-control dashboard
 
-HTTPS on ports 8000 (QR link) and 8001 (typed-in address), LAN only.
+Two ways in, both serving the same page:
+
+  Same Wi-Fi   HTTPS on ports 8000 (QR link) and 8001 (typed-in address). NOT
+               started with the app: it starts when you press Remote Control and
+               stops by itself after IDLE_STOP_SECS with no phone and no activity.
+  Anywhere     "Always available" in Settings. Listens only on this computer
+               (127.0.0.1:PRIVATE_PORT); Tailscale carries it to your own devices
+               over HTTPS (dashboard/tailnet.py). Never on the network or internet.
 
 Security model:
-  - The server is NOT started with the app. It starts when you press
-    Remote Control and stops by itself after IDLE_STOP_SECS with no phone
-    connected and no activity.
+  - The Anywhere listener also checks who is asking: Tailscale names the account
+    behind each request, and only the account this computer is signed in to gets
+    past PrivateGate. Pairing is still needed on top of that.
   - TLS uses a certificate generated on this computer (config/certs/), never
     the one that shipped with the download. If no certificate can be made,
     the dashboard refuses to start rather than falling back to plain HTTP.
   - Pairing keys are single-use, expire in 10 minutes, and failed attempts
     are rate-limited per address. Session tokens expire after TOKEN_TTL_SECS,
-    remembered-device tokens after DEVICE_TTL_SECS.
+    remembered-device tokens after DEVICE_TTL_SECS without use. Only hashes of
+    device tokens are kept, on disk only while "Always available" is on.
+    "Forget all phones" signs every phone out at once.
+  - Approval cards can be answered on a paired phone. The answer names the exact
+    version of the card the phone showed; if the card changed since, it's refused.
   - Commands are additionally AES-256-CBC encrypted by the phone page
     (CryptoJS, served locally after a one-time download).
 
@@ -23,7 +34,9 @@ import asyncio
 import base64
 import datetime as _dt
 import hashlib
+import hmac
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -52,6 +65,9 @@ except Exception:
 BASE_DIR    = Path(__file__).resolve().parent.parent
 STATIC_DIR  = Path(__file__).parent / "static"
 PORT        = 8000
+PRIVATE_PORT = 8010                 # "Always available": this computer only, behind Tailscale
+SEND_TIMEOUT_SECS = 2                # a phone that takes longer has gone; it reconnects by itself
+PHONES_FILE = BASE_DIR / "config" / "phones.json"
 MAX_UPLOAD_MB = 500
 
 CERT_DIR    = BASE_DIR / "config" / "certs"
@@ -64,7 +80,7 @@ _SHIPPED_CERT_SHA256 = bytes.fromhex(
 )
 
 TOKEN_TTL_SECS   = 12 * 3600        # a phone browser session
-DEVICE_TTL_SECS  = 7 * 24 * 3600    # "remember this phone" (in memory, until restart)
+DEVICE_TTL_SECS  = 30 * 24 * 3600   # a remembered phone is forgotten after this long unused
 IDLE_STOP_SECS   = 15 * 60          # stop the server after this long with no phone/activity
 FAIL_WINDOW_SECS = 10 * 60          # pairing failures are counted over this window
 MAX_FAILS_PER_IP = 5                # then that address is refused until the window passes
@@ -494,6 +510,74 @@ def _read(name: str) -> str:
     return (STATIC_DIR / name).read_text(encoding="utf-8")
 
 
+def _note_page(title: str, text: str, script: str = "") -> str:
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Raya</title><meta name="theme-color" content="#161230"><style>
+  body{{background:#161230;color:#EFEBFF;font:17px/1.5 system-ui,sans-serif;display:grid;place-content:center;
+       min-height:100svh;margin:0;padding:24px;text-align:center}}
+  h1{{font-size:22px;margin:0 0 8px}} p{{color:#AAA3D2;margin:0}}
+</style></head><body><h1>{title}</h1><p>{text}</p>{script}</body></html>"""
+
+
+_IMAGES = {p.name for p in (STATIC_DIR / "img").glob("*.png")}
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+class PrivateGate:
+    """In front of the page for the Anywhere listener: only the owner's own devices.
+
+    Tailscale Serve adds Tailscale-User-Login itself and removes any copy a client
+    sends. Requests without it (Funnel, tagged machines, programs on this computer)
+    and requests for another host name (a web page trying to reach 127.0.0.1
+    through your browser) are refused before they reach the page."""
+
+    def __init__(self, app, host: str, owner: str):
+        self.app, self.host, self.owner = app, host.lower(), owner.lower()
+
+    def allowed(self, scope) -> bool:
+        h = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+        host = h.get("host", "").lower().rsplit(":", 1)[0]
+        login = h.get("tailscale-user-login", "").strip().lower()
+        if "tailscale-funnel-request" in h or not self.owner:
+            return False
+        return host == self.host and hmac.compare_digest(login.encode(), self.owner.encode())
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan" or self.allowed(scope):
+            return await self.app(scope, receive, send)
+        if scope["type"] == "websocket":
+            await receive()
+            return await send({"type": "websocket.close", "code": 1008})
+        await send({"type": "http.response.start", "status": 403,
+                    "headers": [(b"content-type", b"text/plain; charset=utf-8")]})
+        await send({"type": "http.response.body",
+                    "body": b"This page only opens on the owner's own devices."})
+
+
+class _Speaker:
+    """One phone that plays Raya's voice. Its own queue, so a slow phone never holds up the rest."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self.q: asyncio.Queue = asyncio.Queue(maxsize=3000)
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self):
+        try:
+            while True:
+                item = await self.q.get()
+                if isinstance(item, bytes):
+                    await self.ws.send_bytes(item)
+                else:
+                    await self.ws.send_json(item)
+        except Exception:
+            pass                                    # the phone went away; /ws cleans up
+
+
 # ── DashboardServer ───────────────────────────────────────────────────────────
 
 class DashboardServer:
@@ -515,12 +599,21 @@ class DashboardServer:
         self._command_queue               = asyncio.Queue()
         self._wake_callback               = None
         self._connect_callback            = None
+        self._interrupt_callback          = None
+        self._private_server              = None  # the "Always available" listener
+        self._private_task                = None
+        self._private_purge               = None
+        self._private_url                 = ""
+        self._speakers: dict              = {}    # websocket → _Speaker
+        self._cards: dict[str, dict]      = {}    # card id → {req, rev, view}: approvals waiting now
+        self._state                       = "sleeping"
         self._pending_keys: dict[str, float] = {}
-        self._device_sessions: dict[str, dict] = {}  # device_token → {session_key}
+        self._device_sessions: dict[str, dict] = {}  # hash of device token → {name, expires}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
         self._uploads_dir                 = UPLOADS_DIR
         self._login_html                  = _read("login.html")
         self._app_html                    = _read("app.html")
+        self._phones_file                 = PHONES_FILE
         self.app                          = self._build_app()
 
     # ── one-time key management ───────────────────────────────────────────
@@ -542,7 +635,70 @@ class DashboardServer:
 
     @property
     def running(self) -> bool:
+        """The same-Wi-Fi listeners are on."""
         return bool(self._servers)
+
+    @property
+    def private_url(self) -> str:
+        """The Anywhere address, or "" while that listener is off or not linked yet."""
+        return self._private_url if self._private_server is not None else ""
+
+    # ── remembered phones ────────────────────────────────────────────────
+
+    def _remember_phone(self, name: str) -> str:
+        tok = secrets.token_urlsafe(32)
+        self._device_sessions[_hash(tok)] = {"name": name[:60], "expires": time.time() + DEVICE_TTL_SECS}
+        self._save_phones()
+        return tok
+
+    def _save_phones(self) -> None:
+        if self._private_server is None:             # same-Wi-Fi only: nothing outlives the session
+            return
+        try:
+            self._phones_file.parent.mkdir(parents=True, exist_ok=True)
+            _write_private(self._phones_file, json.dumps(self._device_sessions, indent=1).encode())
+        except OSError as e:
+            print(f"[Dashboard] Couldn't save the remembered phones: {e}")
+
+    def _saved_phones(self) -> dict[str, dict]:
+        try:
+            d = json.loads(self._phones_file.read_text(encoding="utf-8"))
+            now = time.time()
+            return {str(k): {"name": str(v.get("name", "")), "expires": float(v["expires"])}
+                    for k, v in d.items() if float(v["expires"]) > now}
+        except FileNotFoundError:
+            return {}
+        except Exception as e:
+            print(f"[Dashboard] Remembered phones unreadable ({e}); they'll need to pair again.")
+            return {}
+
+    @property
+    def remembered(self) -> int:
+        """Phones that can sign in without a code, counting saved ones while the link is off."""
+        if self._private_server is not None:
+            return len(self._device_sessions)
+        return len({**self._saved_phones(), **self._device_sessions})
+
+    async def forget_phones(self) -> None:
+        """Sign every phone out now: remembered tokens, open sessions and unused codes."""
+        self._device_sessions.clear()
+        self._tokens.clear()
+        self._token_keys.clear()
+        self._aes_cache.clear()
+        self._pending_keys.clear()
+        try:
+            self._phones_file.unlink(missing_ok=True)
+        except OSError as e:
+            print(f"[Dashboard] Couldn't delete the remembered phones: {e}")
+        await self._drop_clients(4001)
+
+    async def _drop_clients(self, code: int) -> None:
+        for ws in list(self._clients):
+            try:
+                await ws.close(code=code)
+            except Exception:
+                pass
+        self._clients.clear()
 
     # ── tokens, activity and rate limiting ───────────────────────────────
 
@@ -594,8 +750,11 @@ class DashboardServer:
         for tok in [t for t, exp in self._tokens.items() if exp <= now]:
             self._tokens.pop(tok, None)
             self._token_keys.pop(tok, None)
-        for dev in [d for d, s in self._device_sessions.items() if s.get("expires", 0) <= now]:
+        gone = [d for d, s in self._device_sessions.items() if s.get("expires", 0) <= now]
+        for dev in gone:
             self._device_sessions.pop(dev, None)
+        if gone:
+            self._save_phones()
         self._pending_keys = {k: v for k, v in self._pending_keys.items() if v > now}
         for ip in list(self._fails):
             self._recent_fails(ip)
@@ -633,19 +792,113 @@ class DashboardServer:
     def set_log_callback(self, fn) -> None:
         self._log_callback = fn
 
+    def set_interrupt_callback(self, fn) -> None:
+        self._interrupt_callback = fn
+
+    # ── Raya's voice on the phone ────────────────────────────────────────
+
+    @property
+    def has_speaker(self) -> bool:
+        return bool(self._speakers)
+
+    def send_voice(self, pcm24: bytes) -> None:
+        """Queue Raya's voice (24 kHz int16) for the phones that play it."""
+        self._to_speakers(pcm24)
+
+    def flush_voice(self) -> None:
+        """Stop talking on the phones now."""
+        for sp in self._speakers.values():
+            while not sp.q.empty():
+                sp.q.get_nowait()
+        self._to_speakers({"type": "voice_flush"})
+
+    def _to_speakers(self, item) -> None:
+        for ws, sp in list(self._speakers.items()):
+            try:
+                sp.q.put_nowait(item)
+            except asyncio.QueueFull:                # minutes behind: that phone isn't really there
+                self._drop_speaker(ws)
+
+    def _drop_speaker(self, ws) -> None:
+        sp = self._speakers.pop(ws, None)
+        if sp is not None:
+            sp.task.cancel()
+
+    # ── approval cards on the phone ──────────────────────────────────────
+
+    @staticmethod
+    def _card_view(req) -> dict:
+        """What the phone shows for a waiting approval: everything that will happen, in full."""
+        card = getattr(req, "card", None)
+        if card is not None:
+            view = {"title": card.title, "note": card.note, "verb": card.verb or "Allow",
+                    "fields": [{"label": f.label, "value": f.value} for f in card.fields]}
+        else:
+            view = {"title": req.title, "note": "", "verb": "Allow",
+                    "fields": [{"label": "", "value": req.detail}] if req.detail else []}
+        return view
+
+    @staticmethod
+    def _rev(view: dict) -> str:
+        return _hash(json.dumps(view, sort_keys=True))[:16]
+
+    def _card_msg(self, cid: str) -> dict:
+        c = self._cards[cid]
+        return {"type": "card", "id": cid, "rev": c["rev"], "left": max(0, round(c["until"] - time.time())), **c["view"]}
+
+    async def track_card(self, req) -> None:
+        """Show one waiting approval on the phones until somebody answers it anywhere."""
+        cid, last = secrets.token_urlsafe(9), None
+        try:
+            while not req.event.is_set():
+                view = self._card_view(req)
+                rev = self._rev(view)
+                if rev != last:                      # new, or changed by voice on the Mac
+                    until = self._cards[cid]["until"] if last else time.time() + req.timeout
+                    self._cards[cid] = {"req": req, "rev": rev, "view": view, "until": until}
+                    last = rev
+                    await self.broadcast(self._card_msg(cid), keep=False)
+                await asyncio.sleep(0.2)
+        finally:
+            self._cards.pop(cid, None)
+        d = getattr(req, "decision", None)
+        ok = d.approved if d is not None else getattr(req, "approved", False)
+        await self.broadcast({"type": "card_done", "id": cid, "approved": bool(ok)}, keep=False)
+
+    def _answer_card(self, cid: str, rev: str, approve: bool) -> str:
+        """ok | gone | changed"""
+        c = self._cards.get(cid)
+        if c is None or c["req"].event.is_set():
+            return "gone"
+        req = c["req"]
+        if not approve:
+            req.answer(False, "phone") if hasattr(req, "card") else req.answer(False)
+            return "ok"
+        # Only what the person read may be approved: compare with the card as it is now.
+        lock = getattr(req, "_lock", None)
+        if lock is None:
+            if self._rev(self._card_view(req)) != rev:
+                return "changed"
+            req.answer(True)
+            return "ok"
+        return req.answer_if(lambda: self._rev(self._card_view(req)) == rev, "phone")
+
     # ── broadcast ────────────────────────────────────────────────────────
 
-    async def broadcast(self, msg: dict) -> None:
-        self._history.append(msg)
+    async def broadcast(self, msg: dict, keep: bool = True) -> None:
+        if msg.get("type") == "status":
+            self._state, keep = msg.get("state", ""), False      # sent fresh to every new phone
+        if keep:
+            self._history.append(msg)
         if len(self._history) > 300:
             self._history = self._history[-300:]
-        dead: set[WebSocket] = set()
-        for ws in list(self._clients):
-            try:
-                await ws.send_json(msg)
+        async def _send(ws):
+            try:                                     # a phone that stopped reading mustn't hold Raya up
+                await asyncio.wait_for(ws.send_json(msg), SEND_TIMEOUT_SECS)
             except Exception:
-                dead.add(ws)
-        self._clients -= dead
+                self._clients.discard(ws)
+                self._drop_speaker(ws)
+        await asyncio.gather(*(_send(ws) for ws in list(self._clients)))
 
     # ── FastAPI app ───────────────────────────────────────────────────────
 
@@ -659,6 +912,13 @@ class DashboardServer:
         def _client_ip(req) -> str:
             return req.client.host if req.client else "?"
 
+        def _phone_name(req) -> str:
+            ua = req.headers.get("user-agent", "")
+            for k in ("iPhone", "iPad", "Android"):
+                if k in ua:
+                    return k
+            return "Phone"
+
         _too_many = {"ok": False, "error": "Too many wrong codes. Wait 10 minutes and scan a new QR code."}
 
         # serve CryptoJS from local cache, fallback to CDN redirect
@@ -670,6 +930,16 @@ class DashboardServer:
             from fastapi.responses import RedirectResponse
             return RedirectResponse(_CRYPTOJS_CDN)
 
+        @app.get("/manifest.webmanifest")
+        async def manifest():
+            return FileResponse(str(STATIC_DIR / "manifest.webmanifest"), media_type="application/manifest+json")
+
+        @app.get("/static/img/{name}")
+        async def image(name: str):
+            if name not in _IMAGES:
+                return JSONResponse({"error": "Not found"}, status_code=404)
+            return FileResponse(str(STATIC_DIR / "img" / name), headers={"Cache-Control": "max-age=86400"})
+
         @app.get("/login", response_class=HTMLResponse)
         async def login_page():
             return HTMLResponse(self._login_html)
@@ -679,10 +949,7 @@ class DashboardServer:
             # Auth is handled client-side via sessionStorage bearer token.
             # Server-side header auth can't work here because browser navigations
             # don't send custom headers (location.href doesn't carry Authorization).
-            html = (self._app_html
-                    .replace("__IP__", self._ip)
-                    .replace("__PORT__", str(PORT)))
-            return HTMLResponse(html)
+            return HTMLResponse(self._app_html, headers={"Cache-Control": "no-store"})
 
         @app.post("/login")
         async def login(req: Request):
@@ -704,7 +971,7 @@ class DashboardServer:
                     {"type": "sys", "text": "Remote connection established."}
                 ))
                 # Bearer token in response body — no cookies needed (works on any browser/HTTP)
-                return JSONResponse({"ok": True, "token": tok})
+                return JSONResponse({"ok": True, "token": tok, "device_token": self._remember_phone(_phone_name(req))})
             self._record_fail(ip)
             return JSONResponse({"ok": False, "error": "Invalid or expired key"},
                                 status_code=401)
@@ -720,24 +987,16 @@ class DashboardServer:
             if not key or key not in self._pending_keys or self._pending_keys[key] <= now:
                 if key:
                     self._record_fail(ip)
-                return HTMLResponse("""<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
-<style>
-  body{background:#07090f;color:#dde3ed;font-family:sans-serif;
-       display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}
-  h2{color:#f87171;margin-bottom:12px}p{color:#5e6a7e;font-size:14px}
-</style></head>
-<body><div><h2>Link Expired</h2>
-<p>Press <strong style="color:#dde3ed">Remote Control</strong> in Raya to get a new QR code.</p>
-</div></body></html>""")
+                return HTMLResponse(_note_page(
+                    "This code has expired",
+                    "On the Mac, press Remote Control in Raya for a new one.",
+                    # an old link opened again on a phone that is already paired
+                    "<script>if(localStorage.getItem('raya_device_token'))location.replace('/login')</script>"),
+                    status_code=401)
 
             del self._pending_keys[key]
             tok     = self._issue_token(key)
-            dev_tok = secrets.token_urlsafe(32)
-            self._device_sessions[dev_tok] = {
-                "session_key": key,
-                "expires": time.time() + DEVICE_TTL_SECS,
-            }
+            dev_tok = self._remember_phone(_phone_name(req))
 
             if self._connect_callback:
                 self._connect_callback()
@@ -745,49 +1004,37 @@ class DashboardServer:
                 {"type": "sys", "text": "Remote connection established via QR code."}
             ))
 
-            return HTMLResponse(f"""<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width">
-<style>
-  body{{background:#07090f;color:#dde3ed;font-family:sans-serif;
-       display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center}}
-  p{{color:#5e6a7e;font-size:14px}}
-</style></head>
-<body>
-<script>
+            return HTMLResponse(_note_page("Connecting to Raya…", "", f"""<script>
   sessionStorage.setItem('raya_token','{tok}');
   sessionStorage.setItem('raya_key','{key}');
   localStorage.setItem('raya_device_token','{dev_tok}');
-  setTimeout(function(){{location.replace('/')}},400);
-</script>
-<p>Connecting to Raya…</p>
-</body></html>""")
+  location.replace('/');
+</script>"""))
 
         @app.post("/api/device-login")
         async def device_login_ep(req: Request):
             """Return a fresh auth token for a previously paired device token."""
             ip = _client_ip(req)
-            if self._blocked(ip):
-                return JSONResponse(_too_many, status_code=429)
             try:
                 body = await req.json()
             except Exception:
                 return JSONResponse({"ok": False}, status_code=400)
-            dev_tok = (body.get("device_token") or "").strip()
-            dev     = self._device_sessions.get(dev_tok) if dev_tok else None
-            if dev and dev.get("expires", 0) <= time.time():
-                self._device_sessions.pop(dev_tok, None)
-                dev = None
-            if not dev:
+            dev_tok = str(body.get("device_token") or "").strip()
+            dev     = self._device_sessions.get(_hash(dev_tok)) if dev_tok else None
+            # A remembered phone always gets in, even while wrong codes from the same
+            # address are being refused: its token can't be guessed.
+            if dev is None or dev.get("expires", 0) <= time.time():
+                if self._blocked(ip):
+                    return JSONResponse(_too_many, status_code=429)
                 if dev_tok:
                     self._record_fail(ip)
                 return JSONResponse({"ok": False}, status_code=401)
-            session_key = dev["session_key"]
+            dev["expires"] = time.time() + DEVICE_TTL_SECS
+            self._save_phones()
+            session_key = secrets.token_urlsafe(24)      # new every time; never stored
             tok = self._issue_token(session_key)
             if self._connect_callback:
                 self._connect_callback()
-            asyncio.create_task(self.broadcast(
-                {"type": "sys", "text": "Known device reconnected automatically."}
-            ))
             return JSONResponse({"ok": True, "token": tok, "key": session_key})
 
         @app.post("/api/revoke-devices")
@@ -796,8 +1043,26 @@ class DashboardServer:
             if not _auth(req):
                 return JSONResponse({"error": "Unauthorized"}, status_code=401)
             count = len(self._device_sessions)
-            self._device_sessions.clear()
+            await self.forget_phones()
             return JSONResponse({"ok": True, "revoked": count})
+
+        @app.post("/api/approve")
+        async def approve_ep(req: Request):
+            """Answer an approval card shown on the phone."""
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            try:
+                body = await req.json()
+            except Exception:
+                return JSONResponse({"error": "Bad request"}, status_code=400)
+            approve = body.get("approve")
+            if not isinstance(approve, bool):
+                return JSONResponse({"error": "Bad request"}, status_code=400)
+            cid = str(body.get("id", ""))
+            r = self._answer_card(cid, str(body.get("rev", "")), approve)
+            if r == "ok":
+                return JSONResponse({"ok": True})
+            return JSONResponse({"ok": False, "error": r}, status_code=409)
 
         @app.post("/api/command")
         async def command(req: Request):
@@ -813,6 +1078,9 @@ class DashboardServer:
             else:
                 text = (body.get("text") or "").strip()
             if text:
+                # Every phone shows it; the one that sent it already does (same cid).
+                await self.broadcast({"type": "log", "speaker": "user", "text": text,
+                                      "cid": str(body.get("cid", ""))[:40]})
                 await self._command_queue.put(text)
                 if self._wake_callback:
                     self._wake_callback()
@@ -835,24 +1103,25 @@ class DashboardServer:
                 await websocket.close(code=4001)
                 return
             await websocket.accept()
-            asyncio.create_task(self.broadcast(
-                {"type": "sys", "text": "Phone microphone live."}
-            ))
+            if self._wake_callback:
+                self._wake_callback()
             try:
                 while True:
                     data = await websocket.receive_bytes()
-                    try:
-                        self._phone_audio_queue.put_nowait(
-                            {"data": data, "mime_type": "audio/pcm"}
-                        )
-                    except asyncio.QueueFull:
-                        pass  # drop frame rather than block
+                    if not self._token_valid(tok):   # signed out while talking
+                        await websocket.close(code=4001)
+                        return
+                    if len(data) > 64000 or len(data) % 2:   # not 16-bit sound from our page
+                        continue
+                    if self._phone_audio_queue.full():       # drop the oldest rather than block
+                        self._phone_audio_queue.get_nowait()
+                    # An empty message means "I've finished talking".
+                    self._phone_audio_queue.put_nowait({"data": data, "mime_type": "audio/pcm",
+                                                        "at": time.monotonic()})
+                    if data and self._wake_callback:         # she may have dozed off since Talk was tapped
+                        self._wake_callback()
             except WebSocketDisconnect:
                 pass
-            finally:
-                asyncio.create_task(self.broadcast(
-                    {"type": "sys", "text": "Phone microphone stopped."}
-                ))
 
         # ── File sharing ──────────────────────────────────────────────────────
 
@@ -956,6 +1225,9 @@ class DashboardServer:
                 except Exception:
                     break
             try:
+                await websocket.send_json({"type": "status", "state": self._state})
+                for cid in list(self._cards):
+                    await websocket.send_json(self._card_msg(cid))
                 while True:
                     data = await websocket.receive_json()
                     self._touch()
@@ -966,10 +1238,18 @@ class DashboardServer:
                             await self._command_queue.put(t)
                             if self._wake_callback:
                                 self._wake_callback()
-            except WebSocketDisconnect:
-                pass
+                    elif data.get("type") == "speaker":
+                        if data.get("on") and websocket not in self._speakers:
+                            self._speakers[websocket] = _Speaker(websocket)
+                        elif not data.get("on"):
+                            self._drop_speaker(websocket)
+                    elif data.get("type") == "interrupt" and self._interrupt_callback:
+                        self._interrupt_callback()
+            except (WebSocketDisconnect, RuntimeError):
+                pass                                 # the phone closed, or was signed out
             finally:
                 self._clients.discard(websocket)
+                self._drop_speaker(websocket)
 
         return app
 
@@ -1040,20 +1320,10 @@ class DashboardServer:
         servers, tasks = list(self._servers), list(self._server_tasks)
         self._servers.clear()
         self._server_tasks.clear()
-        # Revoke every credential first, so nothing is accepted while shutting down.
-        self._tokens.clear()
-        self._token_keys.clear()
-        self._aes_cache.clear()
-        self._device_sessions.clear()
-        self._pending_keys.clear()
         for s in servers:
             s.should_exit = True
-        for ws in list(self._clients):
-            try:
-                await ws.close(code=4002)   # phone page shows "turned off on the computer"
-            except Exception:
-                pass
-        self._clients.clear()
+        if self._private_server is None:             # phones on the Anywhere link stay signed in
+            await self._sign_everyone_out()
         if tasks:
             await asyncio.wait(tasks, timeout=5)
         wd, self._watchdog_task = self._watchdog_task, None
@@ -1062,6 +1332,80 @@ class DashboardServer:
         if servers:
             self._log(f"Remote dashboard off{f' ({reason})' if reason else ''}. "
                       "Press Remote Control to turn it on again.")
+
+    async def _sign_everyone_out(self, code: int = 4002) -> None:
+        # Revoke every credential first, so nothing is accepted while shutting down.
+        self._tokens.clear()
+        self._token_keys.clear()
+        self._aes_cache.clear()
+        self._device_sessions.clear()
+        self._pending_keys.clear()
+        await self._drop_clients(code)               # 4002: phone page shows "turned off on the computer"
+
+    # ── "Always available": this computer only, carried by Tailscale ─────
+
+    async def start_private(self, host: str, owner: str) -> tuple[bool, str]:
+        """Listen on 127.0.0.1 for Tailscale. set_private_url() makes it official
+        once Tailscale has the link up."""
+        async with self._start_lock:
+            if self._private_server is not None:
+                return True, "already running"
+            if not _DEPS_OK:
+                return False, "fastapi/uvicorn not installed"
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as t:
+                # Without this, a port we closed a moment ago still counts as taken.
+                t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    t.bind(("127.0.0.1", PRIVATE_PORT))
+                except OSError:
+                    return False, f"port {PRIVATE_PORT} is already in use by another program"
+            # uvicorn takes the phone's address from X-Forwarded-For, but only from 127.0.0.1.
+            server = uvicorn.Server(uvicorn.Config(PrivateGate(self.app, host, owner), host="127.0.0.1",
+                                                   port=PRIVATE_PORT, log_level="warning"))
+            self._private_server = server
+            self._private_task = asyncio.create_task(self._run_private(server))
+            for _ in range(100):
+                if server.started or self._private_server is None:
+                    break
+                await asyncio.sleep(0.05)
+            if not server.started:
+                self._private_server = None
+                server.should_exit = True
+                return False, "the page did not start"
+            self._device_sessions.update(self._saved_phones())
+            self._private_purge = asyncio.create_task(self._purge_loop())
+            return True, "started"
+
+    def set_private_url(self, url: str) -> None:
+        self._private_url = url
+
+    async def _run_private(self, server) -> None:
+        try:
+            await server.serve()
+        except (SystemExit, Exception) as e:
+            print(f"[Dashboard] Always-available page stopped with an error: {e!r}")
+        finally:
+            if self._private_server is server:
+                self._private_server, self._private_url = None, ""
+
+    async def _purge_loop(self) -> None:
+        while self._private_server is not None:
+            await asyncio.sleep(60)
+            self._purge_expired()
+
+    async def stop_private(self) -> None:
+        """Turn the Anywhere listener off. Remembered phones stay on file for next time."""
+        server, task = self._private_server, self._private_task
+        purge, self._private_purge = self._private_purge, None
+        if purge:
+            purge.cancel()
+        if server is None:
+            return
+        self._private_server, self._private_url = None, ""
+        server.should_exit = True
+        await self._sign_everyone_out(1012)          # the phone keeps trying: Tailscale may be back in a moment
+        if task:
+            await asyncio.wait([task], timeout=5)
 
     async def _watchdog(self) -> None:
         """Expire old tokens and stop the server when nobody has used it for a while."""

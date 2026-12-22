@@ -2,568 +2,631 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Raya Dashboard</title>
-  <script src="/static/crypto.js"></script>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Raya</title>
+  <meta name="theme-color" content="#161230">
+  <meta name="color-scheme" content="dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Raya">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/img/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    /* Twilight, the same colours as the desktop app (ui_theme.py) */
     :root {
-      --bg:      #07090f;
-      --surface: rgba(255,255,255,0.04);
-      --border:  rgba(255,255,255,0.07);
-      --accent:  #6366f1;
-      --adim:    rgba(99,102,241,0.14);
-      --text:    #dde3ed;
-      --muted:   #5e6a7e;
-      --green:   #22c55e;
-      --gdim:    rgba(34,197,94,0.14);
+      --bg: #161230; --panel: #1D1840; --raised: #28215A; --line: #3D3478;
+      --text: #EFEBFF; --soft: #AAA3D2; --accent: #B7A6FF; --ink: #161230;
+      --speak: #FFB8EA; --wait: #FFB547; --ok: #5FE3A8; --bad: #FF6B7D;
+      --out: cubic-bezier(.2, .8, .2, 1);
     }
-    html, body {
-      height: 100%; background: var(--bg); color: var(--text);
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      display: flex; flex-direction: column; overflow: hidden;
+    *, *::before, *::after { box-sizing: border-box; margin: 0; }
+    html {
+      -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%;
+      overscroll-behavior: none; background: var(--bg);
     }
+    body {
+      height: 100vh; height: 100dvh; display: flex; flex-direction: column;
+      background: var(--bg); color: var(--text);
+      font: 1.0625rem/1.45 system-ui, -apple-system, sans-serif;
+      padding: 0 env(safe-area-inset-right, 0px) 0 env(safe-area-inset-left, 0px);
+      overflow: hidden; overscroll-behavior: none;
+    }
+    button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; }
+    button, a, label { touch-action: manipulation; }
+    button, label { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+    button:active { transform: scale(.97); }
+    button { transition: transform 110ms ease-out, background-color 150ms, opacity 150ms; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    svg { display: block; width: 24px; height: 24px; fill: none; stroke: currentColor;
+          stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    [hidden] { display: none !important; }
 
-    /* ── HEADER ── */
     header {
-      flex-shrink: 0; display: flex; align-items: center; gap: 10px;
-      padding: 12px 16px; border-bottom: 1px solid var(--border);
-      background: rgba(7,9,15,0.95);
+      display: flex; align-items: center; gap: 12px;
+      padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px 16px;
     }
-    .logo { font-size: 15px; font-weight: 700; letter-spacing: 6px; }
-    .logo em { color: var(--accent); font-style: normal; }
-    .pill {
-      display: flex; align-items: center; gap: 6px; padding: 4px 11px;
-      border-radius: 99px; background: var(--surface); border: 1px solid var(--border);
-      font-size: 10px; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase;
-      color: var(--muted); transition: all 0.3s;
-    }
-    .pill.on { background: var(--gdim); border-color: rgba(34,197,94,0.3); color: var(--green); }
-    .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); transition: background 0.3s; }
-    .pill.on .dot { background: var(--green); animation: blink 2s infinite; }
-    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.4} }
-    .spacer { flex: 1; }
-    .enc-badge {
-      font-size: 9px; font-weight: 700; letter-spacing: 1.5px; padding: 3px 8px;
-      border-radius: 4px; display: none;
-    }
-    .enc-badge.on  { display: block; background: rgba(34,197,94,0.1); border: 1px solid rgba(34,197,94,0.25); color: var(--green); }
-    .enc-badge.off { display: block; background: rgba(255,100,100,0.08); border: 1px solid rgba(255,100,100,0.2); color: #f87171; }
-    .url { font-size: 10px; font-family: monospace; color: var(--muted); padding: 4px 9px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+    header img { width: 44px; height: 44px; border-radius: 13px; }
+    header .who { flex: 1; min-width: 0; }
+    header h1 { font-size: 1.125rem; font-weight: 650; line-height: 1.2; }
+    #state { font-size: .875rem; color: var(--soft); }
+    #sound { min-height: 44px; padding: 0 12px; border-radius: 12px; display: flex; align-items: center;
+             gap: 8px; font-size: .875rem; color: var(--soft); }
+    #sound svg { width: 20px; height: 20px; }
 
-    /* ── FEED ── */
-    main { flex: 1; overflow-y: auto; padding: 14px 16px 8px; display: flex; flex-direction: column; gap: 10px; }
-    main::-webkit-scrollbar { width: 3px; }
-    main::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
-    .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px; font-size: 14px; line-height: 1.55; animation: pop 0.18s ease; }
-    @keyframes pop { from { opacity:0; transform:translateY(4px); } }
-    .msg-j   { align-self:flex-start; background:var(--adim);   border:1px solid rgba(99,102,241,0.18); border-bottom-left-radius:4px; }
-    .msg-u   { align-self:flex-end;   background:var(--surface); border:1px solid var(--border);        border-bottom-right-radius:4px; }
-    .msg-sys { align-self:center; font-size:11px; color:var(--muted); padding:2px 0; background:transparent; border:none; letter-spacing:0.3px; }
-    .lbl { font-size:9px; font-weight:700; letter-spacing:2px; text-transform:uppercase; opacity:0.45; margin-bottom:4px; }
-    .msg-j .lbl { color:var(--accent); }
-    .msg-u .lbl { color:var(--muted); text-align:right; }
+    #feed {
+      flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+      padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    #feed > :first-child { margin-top: auto; }
+    .m { max-width: 84%; padding: 10px 14px; border-radius: 18px; overflow-wrap: anywhere; white-space: pre-wrap; }
+    .m.raya { align-self: flex-start; background: var(--raised); border-bottom-left-radius: 6px; }
+    .m.user { align-self: flex-end; background: var(--accent); color: var(--ink); border-bottom-right-radius: 6px; }
+    .m.failed { background: none; color: var(--bad); border: 1px solid var(--bad); }
+    .m.note { align-self: center; max-width: 100%; padding: 2px 8px; font-size: .875rem; color: var(--soft); text-align: center; }
+    .m.file { align-self: flex-end; background: var(--panel); min-width: 200px; }
+    .m.file small { display: block; color: var(--soft); }
+    .m.file a { color: var(--accent); display: inline-block; padding: 8px 0 2px; }
+    #empty { align-self: center; text-align: center; color: var(--soft); margin-bottom: auto; max-width: 30ch; }
 
-    /* ── FILE CARD ── */
-    .msg-file {
-      align-self: flex-end;
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 14px; border-bottom-right-radius: 4px;
-      padding: 11px 14px; display: flex; align-items: center; gap: 12px;
-      max-width: 82%; animation: pop 0.18s ease;
+    footer { padding: 8px 12px calc(12px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 10px; }
+    #talk {
+      height: 60px; border-radius: 20px; background: var(--accent); color: var(--ink); font-weight: 650;
+      display: flex; align-items: center; justify-content: center; gap: 10px; position: relative; overflow: hidden;
     }
-    .fc-icon { font-size: 26px; flex-shrink: 0; }
-    .fc-meta { flex: 1; min-width: 0; }
-    .fc-lbl  { font-size:9px; font-weight:700; letter-spacing:2px; text-transform:uppercase; opacity:0.45; color:var(--muted); margin-bottom:4px; }
-    .fc-name { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .fc-size { font-size: 11px; color: var(--muted); margin-top: 2px; }
-    .fc-bar-wrap { height: 3px; background: var(--border); border-radius: 2px; margin-top: 7px; overflow: hidden; }
-    .fc-bar { height: 100%; width: 0%; background: var(--accent); border-radius: 2px; transition: width 0.12s linear; }
-    .fc-status { font-size: 10px; font-weight: 700; letter-spacing: 1px; flex-shrink: 0; color: var(--muted); }
-    .fc-status.done { color: var(--green); }
-    .fc-status.err  { color: #f87171; }
-    .fc-dl { display:block; margin-top:6px; font-size:11px; color:var(--accent); text-decoration:none; font-weight:600; }
-    .fc-dl:hover { opacity: 0.8; }
+    #talk span, #talk svg { position: relative; }
+    #talk::before {                                     /* your voice level */
+      content: ""; position: absolute; inset: 0; background: var(--ok); opacity: .55;
+      transform: scaleX(var(--level, 0)); transition: transform 90ms linear;
+    }
+    #talk.live { background: #2D7A5A; color: #fff; }
+    #talk.speaking { background: var(--speak); color: var(--ink); }
+    #talk.speaking::before { display: none; }
+    form { display: flex; gap: 8px; align-items: center; }
+    #inp {
+      flex: 1; min-width: 0; height: 48px; padding: 0 16px; border-radius: 16px;
+      border: 1px solid var(--line); background: #130F2C; color: var(--text); font: inherit;
+    }
+    #inp::placeholder { color: var(--soft); opacity: 1; }
+    .round { width: 48px; height: 48px; flex: none; border-radius: 16px; background: var(--raised);
+             display: grid; place-items: center; cursor: pointer; }
+    #file { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    #file:focus-visible + label { outline: 2px solid var(--accent); outline-offset: 2px; }
+    @media (max-height: 430px) { form:focus-within ~ #talk, footer:has(#inp:focus) #talk { display: none; } }
 
-    /* ── FOOTER ── */
-    footer { flex-shrink:0; padding:10px 14px; border-top:1px solid var(--border); background:rgba(7,9,15,0.95); display:flex; gap:8px; align-items:center; }
-    #inp { flex:1; padding:11px 14px; background:var(--surface); border:1.5px solid var(--border); border-radius:12px; color:var(--text); font-size:14px; outline:none; transition:border-color 0.15s; }
-    #inp:focus { border-color: var(--accent); }
-    #inp::placeholder { color: var(--muted); }
-    .btn { padding:11px 15px; border:none; border-radius:12px; font-size:11px; font-weight:700; letter-spacing:1.5px; cursor:pointer; transition:opacity 0.15s,transform 0.1s; }
-    .btn:active { transform: scale(0.96); }
-    .btn:hover  { opacity: 0.82; }
-    .btn-send { background: var(--accent); color: #fff; }
-    .btn-wake { background:var(--surface); border:1px solid var(--border); color:var(--muted); display:none; }
-    .btn-wake.show { display:block; color:var(--green); border-color:rgba(34,197,94,0.35); }
-    .btn-attach {
-      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-      padding: 11px 13px; font-size: 16px; line-height: 1; border-radius: 12px;
-      cursor: pointer; transition: opacity 0.15s, transform 0.1s; display: flex;
-      align-items: center; justify-content: center; flex-shrink: 0;
+    /* Approval: nothing leaves the Mac until this is answered */
+    #scrim { position: fixed; inset: 0; background: rgba(8, 6, 22, .72); opacity: 0; pointer-events: none;
+             transition: opacity 200ms; }
+    #scrim.on { opacity: 1; pointer-events: auto; }
+    #card {
+      position: fixed; left: 0; right: 0; bottom: 0; margin: 0 auto; max-width: 560px; max-height: 88dvh;
+      display: flex; flex-direction: column; background: var(--raised);
+      border-radius: 26px 26px 0 0; padding: 22px 20px calc(18px + env(safe-area-inset-bottom, 0px));
+      transform: translateY(105%); visibility: hidden;
+      transition: transform 320ms var(--out), visibility 0s 320ms;
     }
-    .btn-attach:hover  { opacity: 0.82; border-color: var(--accent); color: var(--accent); }
-    .btn-attach:active { transform: scale(0.96); }
+    #card.on { transform: none; visibility: visible; transition: transform 320ms var(--out); }
+    #card h2 { font-size: 1.375rem; line-height: 1.2; letter-spacing: -.01em; }
+    #card h2:focus { outline: none; }                   /* focused for screen readers, not a control */
+    #cnew { background: #4A3A1E; color: #FFD9A0; border-radius: 12px; padding: 10px 14px; margin-top: 12px; font-size: .9375rem; }
+    #left { color: var(--wait); font-size: .875rem; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    #fields { overflow-y: auto; overscroll-behavior: contain; margin: 16px 0 8px; padding-bottom: 28px; display: grid; gap: 14px;
+              mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+              -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
+    #fields dt { font-size: .875rem; color: var(--soft); }
+    #fields dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+    #cnote { font-size: .9375rem; color: var(--soft); margin-bottom: 14px; }
+    .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .acts button { min-height: 54px; border-radius: 16px; font-weight: 650; padding: 8px 12px; }
+    #no { background: rgba(255, 255, 255, .1); }
+    #yes { background: var(--ok); color: #0c2a1e; }
+    #yes:disabled { opacity: .45; }
 
-    /* ── MIC BUTTON ── */
-    #mic-btn {
-      background: var(--surface); border: 1px solid var(--border); color: var(--muted);
-      padding: 11px 13px; font-size: 16px; line-height: 1; border-radius: 12px;
-      cursor: pointer; transition: opacity 0.15s, transform 0.1s, background 0.2s, border-color 0.2s;
-      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    @media (hover: hover) and (pointer: fine) {
+      #talk:hover, #yes:hover:not(:disabled) { filter: brightness(1.06); }
+      .round:hover, #sound:hover { background: #342B6E; }
     }
-    #mic-btn:hover  { opacity: 0.82; border-color: var(--accent); color: var(--accent); }
-    #mic-btn:active { transform: scale(0.96); }
-    #mic-btn.recording {
-      background: rgba(239,68,68,0.15); border-color: rgba(239,68,68,0.45); color: #ef4444;
-      animation: mic-pulse 1s ease-in-out infinite;
+    @media (prefers-reduced-motion: reduce) {
+      #card, #card.on { transform: none; opacity: 0; transition: opacity 200ms; }
+      #card.on { opacity: 1; }
+      button:active { transform: none; }
     }
-    #mic-btn.unsupported { opacity: 0.3; cursor: not-allowed; }
-    @keyframes mic-pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:0.65;transform:scale(0.97)} }
-
-    /* ── TOAST ── */
-    #toast {
-      position:fixed; top:66px; left:50%; transform:translateX(-50%) translateY(-8px);
-      background:rgba(34,197,94,0.16); border:1px solid rgba(34,197,94,0.4);
-      color:var(--green); font-size:12px; font-weight:700; letter-spacing:1px;
-      padding:7px 18px; border-radius:99px;
-      opacity:0; transition:opacity 0.22s,transform 0.22s;
-      pointer-events:none; white-space:nowrap;
-    }
-    #toast.show { opacity:1; transform:translateX(-50%) translateY(0); }
   </style>
 </head>
 <body>
-  <div id="toast"></div>
   <header>
-    <div class="logo"><em>J</em>ARVIS</div>
-    <div class="pill" id="pill"><span class="dot"></span><span id="st">Connecting</span></div>
-    <div class="enc-badge" id="enc">AES-256</div>
-    <div class="spacer"></div>
-    <div class="url">__IP__:__PORT__</div>
+    <img src="/static/img/icon-192.png" alt="">
+    <div class="who">
+      <h1>Raya</h1>
+      <div id="state" role="status">Connecting…</div>
+    </div>
+    <button id="sound" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6.5 9H3v6h3.5L11 19z"/><path id="waves" d="M15.5 9a4.2 4.2 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></svg>
+      <span id="soundtxt"></span>
+    </button>
   </header>
-  <main id="feed"></main>
+
+  <main id="feed" aria-live="polite"><p id="empty">Tap Talk and speak, or type below. Raya does it on your Mac.</p></main>
+
   <footer>
-    <input id="inp" placeholder="Send a command to Raya…" autocomplete="off">
-    <label class="btn-attach" for="file-inp" title="Send file">📎</label>
-    <input type="file" id="file-inp" multiple accept="*/*" style="display:none">
-    <button id="mic-btn" onclick="doMic()" title="Voice command">🎤</button>
-    <button class="btn btn-wake" id="wake" onclick="doWake()">WAKE</button>
-    <button class="btn btn-send" onclick="doSend()">SEND</button>
+    <button id="talk" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg>
+      <span id="talktxt">Talk</span>
+    </button>
+    <form id="form">
+      <input id="file" type="file" multiple>
+      <label class="round" for="file" title="Send a file to the Mac">
+        <svg viewBox="0 0 24 24" role="img" aria-label="Send a file to the Mac"><path d="M12 5v14M5 12h14"/></svg>
+      </label>
+      <input id="inp" type="text" placeholder="Message Raya" aria-label="Message Raya" autocomplete="off" enterkeyhint="send">
+      <button class="round" type="submit" aria-label="Send">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+      </button>
+    </form>
   </footer>
 
-  <script>
-    // ── Auth — bearer token ───────────────────────────────────────────────────
-    const _authToken  = sessionStorage.getItem('raya_token');
-    const _sessionKey = sessionStorage.getItem('raya_key');
+  <div id="scrim"></div>
+  <section id="card" role="alertdialog" aria-modal="true" aria-labelledby="ctitle" aria-describedby="fields">
+    <h2 id="ctitle" tabindex="-1"></h2>
+    <div id="left"></div>
+    <p id="cnew" role="alert" hidden>This changed just now. Read it again.</p>
+    <dl id="fields" tabindex="0"></dl>
+    <p id="cnote"></p>
+    <div class="acts">
+      <button id="no" type="button">Decline</button>
+      <button id="yes" type="button">Allow</button>
+    </div>
+  </section>
 
-    if (!_authToken) {
+  <script src="/static/crypto.js"></script>
+  <script>
+    const $ = id => document.getElementById(id);
+    const feed = $('feed');
+    const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+    // ── Signing in. A remembered phone gets a fresh session whenever it needs one. ──
+    let token = sessionStorage.getItem('raya_token');
+    let aesKey = null;
+
+    function useKey(key) {
+      aesKey = key && window.CryptoJS ? CryptoJS.SHA256(key + 'RAYA-DASHBOARD-v1') : null;
+    }
+    useKey(sessionStorage.getItem('raya_key'));
+
+    function toLogin() {
+      sessionStorage.clear();
       location.replace('/login');
     }
 
-    function _authHeader() { return { 'Authorization': `Bearer ${_authToken}` }; }
-    function _authFetch(url, opts = {}) {
-      opts.headers = Object.assign({}, opts.headers, _authHeader());
-      return fetch(url, opts);
-    }
-
-    // ── AES-256-CBC encryption (CryptoJS) ────────────────────────────────────
-    const _AES_SALT = 'RAYA-DASHBOARD-v1';
-    let _aesKey = null;
-
-    function _initCrypto(key) {
-      if (typeof CryptoJS === 'undefined') return false;
-      _aesKey = CryptoJS.SHA256(key + _AES_SALT);
+    // true: signed in. false: couldn't reach the Mac, try again later.
+    async function signIn() {
+      const device = localStorage.getItem('raya_device_token');
+      if (!device) { toLogin(); return false; }
+      let r;
+      try {
+        r = await fetch('/api/device-login', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ device_token: device }),
+        });
+      } catch { return false; }
+      if (r.status === 401) { localStorage.removeItem('raya_device_token'); toLogin(); return false; }
+      if (!r.ok) return false;
+      const d = await r.json();
+      token = d.token; useKey(d.key);
+      sessionStorage.setItem('raya_token', d.token);
+      sessionStorage.setItem('raya_key', d.key);
       return true;
     }
 
-    function _encrypt(plaintext) {
-      if (!_aesKey || typeof CryptoJS === 'undefined') return null;
-      try {
-        const iv  = CryptoJS.lib.WordArray.random(16);
-        const enc = CryptoJS.AES.encrypt(
-          CryptoJS.enc.Utf8.parse(plaintext), _aesKey,
-          { iv, mode: CryptoJS.mode.CBC, padding: CryptoJS.pad.Pkcs7 }
-        );
-        const ivHex = iv.toString(CryptoJS.enc.Hex);
-        const ctHex = enc.ciphertext.toString(CryptoJS.enc.Hex);
-        const hex   = ivHex + ctHex;
-        const bytes = new Uint8Array(hex.length / 2);
-        for (let i = 0; i < bytes.length; i++)
-          bytes[i] = parseInt(hex.substr(i * 2, 2), 16);
-        return btoa(String.fromCharCode(...bytes));
-      } catch { return null; }
-    }
-
-    const _encReady = _sessionKey ? _initCrypto(_sessionKey) : false;
-    const encBadge  = document.getElementById('enc');
-    if (_encReady) { encBadge.className = 'enc-badge on'; }
-    else           { encBadge.className = 'enc-badge off'; encBadge.textContent = 'NO ENC'; }
-
-    // ── WebSocket ─────────────────────────────────────────────────────────────
-    const feed  = document.getElementById('feed');
-    const pill  = document.getElementById('pill');
-    const stTxt = document.getElementById('st');
-    const wake  = document.getElementById('wake');
-
-    const _wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const _wsUrl   = `${_wsProto}://${location.host}/ws?token=${encodeURIComponent(_authToken)}`;
-    const ws       = new WebSocket(_wsUrl);
-
-    ws.onopen    = () => { sys('Remote session active.'); toast('Connected to Raya'); };
-    ws.onclose   = (ev) => {
-      if (ev.code === 4001) {
-        // Session expired or was revoked: sign in again (a remembered phone reconnects automatically).
-        sessionStorage.removeItem('raya_token');
-        location.replace('/login');
-      } else if (ev.code === 4002) {
-        sys('Remote control was turned off on the computer. Press Remote Control there and scan the new QR code.');
-      } else {
-        sys('Connection lost — refresh to reconnect.');
-      }
-    };
-    ws.onerror   = () => sys('Connection error.');
-    ws.onmessage = (e) => {
-      const m = JSON.parse(e.data);
-      if (m.type === 'log')           append(m.speaker, m.text);
-      if (m.type === 'status')        setStatus(m.state);
-      if (m.type === 'wake')          sys('Wake word detected — connecting…');
-      if (m.type === 'sys')           sys(m.text);
-      if (m.type === 'file_received') _onFileReceived(m);
-    };
-
-    function setStatus(s) {
-      if (s === 'active') {
-        pill.className = 'pill on'; stTxt.textContent = 'Active'; wake.classList.remove('show');
-      } else {
-        pill.className = 'pill'; stTxt.textContent = 'Sleeping'; wake.classList.add('show');
-      }
-    }
-
-    function append(speaker, text) {
-      const d = document.createElement('div');
-      if (speaker === 'raya') {
-        d.className = 'msg msg-j';
-        d.innerHTML = `<div class="lbl">Raya</div>${esc(text)}`;
-      } else {
-        d.className = 'msg msg-u';
-        d.innerHTML = `<div class="lbl">You</div>${esc(text)}`;
-      }
-      feed.appendChild(d);
-      feed.scrollTop = feed.scrollHeight;
-    }
-
-    function sys(text) {
-      const d = document.createElement('div');
-      d.className = 'msg msg-sys'; d.textContent = text;
-      feed.appendChild(d); feed.scrollTop = feed.scrollHeight;
-    }
-
-    function esc(s) {
-      return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
-    }
-
-    // ── File helpers ──────────────────────────────────────────────────────────
-    function _fileIcon(name) {
-      const ext = (name.split('.').pop() || '').toLowerCase();
-      if (['jpg','jpeg','png','gif','webp','heic','heif','avif','bmp','svg'].includes(ext)) return '🖼️';
-      if (['mp4','mov','avi','mkv','webm','m4v','3gp'].includes(ext))                       return '🎬';
-      if (['mp3','m4a','wav','flac','aac','ogg','opus'].includes(ext))                      return '🎵';
-      if (['pdf'].includes(ext))                                                             return '📋';
-      if (['doc','docx','txt','md','rtf','odt'].includes(ext))                              return '📝';
-      if (['xls','xlsx','csv','ods'].includes(ext))                                         return '📊';
-      if (['ppt','pptx','odp'].includes(ext))                                               return '📑';
-      if (['zip','rar','7z','tar','gz','bz2','xz'].includes(ext))                          return '📦';
-      if (['apk','exe','dmg','deb','rpm','msi'].includes(ext))                              return '⚙️';
-      return '📎';
-    }
-
-    function _fmtSize(bytes) {
-      if (bytes < 1024)             return bytes + ' B';
-      if (bytes < 1024 * 1024)     return (bytes / 1024).toFixed(1) + ' KB';
-      if (bytes < 1024 ** 3)       return (bytes / 1024 / 1024).toFixed(1) + ' MB';
-      return (bytes / 1024 ** 3).toFixed(2) + ' GB';
-    }
-
-    // ── File upload (phone → computer) ────────────────────────────────────────
-    function _uploadFile(file) {
-      const id = 'fc_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-
-      // Create file card in feed
-      const card = document.createElement('div');
-      card.className = 'msg-file';
-      card.id = id;
-      card.innerHTML = `
-        <div class="fc-icon">${_fileIcon(file.name)}</div>
-        <div class="fc-meta">
-          <div class="fc-lbl">Sending</div>
-          <div class="fc-name">${esc(file.name)}</div>
-          <div class="fc-size">${_fmtSize(file.size)}</div>
-          <div class="fc-bar-wrap"><div class="fc-bar" id="${id}_bar"></div></div>
-        </div>
-        <div class="fc-status" id="${id}_st">0%</div>
-      `;
-      feed.appendChild(card);
-      feed.scrollTop = feed.scrollHeight;
-
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/upload');
-      xhr.setRequestHeader('Authorization', `Bearer ${_authToken}`);
-
-      xhr.upload.onprogress = (e) => {
-        if (!e.lengthComputable) return;
-        const pct = Math.round(e.loaded / e.total * 100);
-        const bar = document.getElementById(`${id}_bar`);
-        const st  = document.getElementById(`${id}_st`);
-        if (bar) bar.style.width = pct + '%';
-        if (st)  st.textContent  = pct + '%';
-      };
-
-      xhr.onload = () => {
-        const bar  = document.getElementById(`${id}_bar`);
-        const st   = document.getElementById(`${id}_st`);
-        const meta = card.querySelector('.fc-meta');
-        const lbl  = card.querySelector('.fc-lbl');
-        if (xhr.status === 200) {
-          let savedName = file.name;
-          try { savedName = JSON.parse(xhr.responseText).name || file.name; } catch {}
-          const dlUrl = `/uploads/${encodeURIComponent(savedName)}?token=${encodeURIComponent(_authToken)}`;
-          if (bar)  { bar.style.width = '100%'; bar.style.background = 'var(--green)'; }
-          if (st)   { st.textContent = '✓'; st.className = 'fc-status done'; }
-          if (lbl)  lbl.textContent = 'Sent';
-          if (meta) meta.insertAdjacentHTML('beforeend',
-            `<a class="fc-dl" href="${dlUrl}" download="${esc(savedName)}">⬇ Download back</a>`);
-          toast('File sent!');
-        } else {
-          let errMsg = 'Upload failed';
-          try { errMsg = JSON.parse(xhr.responseText).error || errMsg; } catch {}
-          if (bar) bar.style.background = '#f87171';
-          if (st)  { st.textContent = 'ERR'; st.className = 'fc-status err'; }
-          if (lbl) lbl.textContent = errMsg;
-        }
-      };
-
-      xhr.onerror = () => {
-        const st  = document.getElementById(`${id}_st`);
-        const lbl = card.querySelector('.fc-lbl');
-        if (st)  { st.textContent = 'ERR'; st.className = 'fc-status err'; }
-        if (lbl) lbl.textContent = 'Connection error';
-      };
-
-      const fd = new FormData();
-      fd.append('file', file);
-      xhr.send(fd);
-    }
-
-    // File received by another WebSocket client (e.g., second open tab)
-    function _onFileReceived(m) {
-      const dlUrl = `/uploads/${encodeURIComponent(m.name)}?token=${encodeURIComponent(_authToken)}`;
-      const card  = document.createElement('div');
-      card.className = 'msg-file';
-      card.innerHTML = `
-        <div class="fc-icon">${_fileIcon(m.name)}</div>
-        <div class="fc-meta">
-          <div class="fc-lbl">Received</div>
-          <div class="fc-name">${esc(m.name)}</div>
-          <div class="fc-size">${_fmtSize(m.size)}</div>
-          <a class="fc-dl" href="${dlUrl}" download="${esc(m.name)}">⬇ Download</a>
-        </div>
-        <div class="fc-status done">✓</div>
-      `;
-      feed.appendChild(card);
-      feed.scrollTop = feed.scrollHeight;
-      toast('File received on computer!');
-    }
-
-    // File input change handler
-    document.getElementById('file-inp').addEventListener('change', function () {
-      Array.from(this.files).forEach(_uploadFile);
-      this.value = ''; // reset so the same file can be re-sent
-    });
-
-    // ── Commands ──────────────────────────────────────────────────────────────
-    function doSend() {
-      const inp = document.getElementById('inp');
-      const txt = inp.value.trim();
-      if (!txt) return;
-      inp.value = '';
-      append('user', txt);
-      const enc  = _encrypt(txt);
-      const body = enc ? { enc } : { text: txt };
-      _authFetch('/api/command', {
+    async function api(path, body) {
+      const send = () => fetch(path, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+        body: JSON.stringify(typeof body === 'function' ? body() : body),
       });
+      let r = await send();
+      if (r.status === 401 && await signIn()) r = await send();
+      return r;
     }
 
-    function doWake() {
-      sys('Sending wake signal…');
-      _authFetch('/api/wake', { method: 'POST' });
+    function encrypted(text) {
+      if (!aesKey) return { text };
+      const iv = CryptoJS.lib.WordArray.random(16);
+      const c = CryptoJS.AES.encrypt(CryptoJS.enc.Utf8.parse(text), aesKey, { iv });
+      return { enc: iv.concat(c.ciphertext).toString(CryptoJS.enc.Base64) };
     }
 
-    document.getElementById('inp').addEventListener('keydown', e => {
-      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); doSend(); }
+    // ── The live connection ──────────────────────────────────────────────────
+    let ws = null, online = false, tries = 0, retry = 0, turnedOff = false, asleep = true;
+    const wsUrl = path => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${path}?token=${encodeURIComponent(token)}`;
+
+    let connecting = false;
+    async function connect() {
+      clearTimeout(retry);
+      if (connecting || (ws && ws.readyState < 2)) return;
+      if (!token) {
+        connecting = true;
+        const ok = await signIn();
+        connecting = false;
+        if (!ok) return again();
+      }
+      let opened = false;
+      const w = ws = new WebSocket(wsUrl('/ws'));
+      w.binaryType = 'arraybuffer';
+      w.onopen = () => {
+        opened = online = true; tries = 0; turnedOff = false;
+        feed.replaceChildren(empty); files.clear();     // the Mac sends the recent conversation again
+        waiting.clear(); hideCard();
+        tellSpeaker(); showState();
+      };
+      w.onmessage = e => typeof e.data === 'string' ? receive(JSON.parse(e.data)) : playVoice(e.data);
+      w.onclose = e => {
+        if (ws !== w) return;
+        online = false; stopTalking(); hushVoice(); waiting.clear(); hideCard();
+        if (e.code === 4002) { turnedOff = true; showState(); return; }
+        if (!opened || e.code === 4001) token = null;    // refused: get a fresh session first
+        showState(); again();
+      };
+    }
+    function again() {
+      clearTimeout(retry);
+      retry = setTimeout(connect, Math.min(15000, 800 * 2 ** tries++));
+    }
+    function nudge() {
+      if (document.visibilityState !== 'visible' || online) return;
+      tries = 0; connect();
+    }
+    document.addEventListener('visibilitychange', nudge);
+    addEventListener('online', nudge);
+    addEventListener('pageshow', nudge);
+
+    function receive(m) {
+      if (m.type === 'log') say(m.speaker === 'raya' ? 'raya' : 'user', m.text, m.cid);
+      else if (m.type === 'status') { asleep = m.state !== 'active'; showState(); }
+      else if (m.type === 'sys') say('note', m.text);
+      else if (m.type === 'file_received') showFile(m.name, m.size);
+      else if (m.type === 'card') showCard(m);
+      else if (m.type === 'card_done' && waiting.has(m.id)) {
+        const shown = card && card.id === m.id;
+        if (!(shown && card.answered)) say('note', m.approved ? 'Approved on the Mac.' : 'Not approved, so it wasn’t done.');
+        shown ? hideCard() : waiting.delete(m.id);
+      }
+      else if (m.type === 'voice_flush') hushVoice();
+    }
+
+    function showState() {
+      $('state').textContent = turnedOff ? 'Turned off on the Mac. Press Remote Control there.'
+        : !online ? 'Can’t reach the Mac. Trying again…'
+        : speaking() ? 'Speaking' : talk.on ? (talk.hearing ? 'Listening' : 'Ready, go ahead')
+        : asleep ? 'Asleep. Talk to wake her.' : 'Awake';
+      const b = $('talk');
+      b.classList.toggle('speaking', speaking());
+      b.classList.toggle('live', talk.on && !speaking());
+      $('talktxt').textContent = speaking() ? 'Stop Raya' : talk.on ? 'Listening. Tap to finish' : 'Talk';
+    }
+
+    // ── Conversation ─────────────────────────────────────────────────────────
+    const empty = $('empty'), mine = new Set(), files = new Map();
+
+    function put(node) {
+      const atEnd = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 120;
+      empty.remove();
+      feed.append(node);
+      if (atEnd) feed.scrollTop = feed.scrollHeight;
+      return node;
+    }
+    function say(who, text, cid) {
+      if (cid) {
+        const there = [...feed.children].find(n => n.dataset.cid === cid);
+        if (there) return there;
+      }
+      const d = document.createElement('div');
+      d.className = 'm ' + who; d.textContent = text;
+      if (cid) d.dataset.cid = cid;
+      return put(d);
+    }
+
+    $('form').addEventListener('submit', async e => {
+      e.preventDefault();
+      const text = $('inp').value.trim();
+      if (!text) return;
+      $('inp').value = '';
+      unlockVoice();
+      const cid = Math.random().toString(36).slice(2);
+      const bubble = say('user', text, cid);
+      feed.scrollTop = feed.scrollHeight;
+      let ok = false;
+      try { ok = (await api('/api/command', () => ({ ...encrypted(text), cid }))).ok; } catch {}
+      if (!ok) {
+        bubble.classList.add('failed');
+        bubble.textContent = `Not sent: ${text}`;
+        if (!$('inp').value) $('inp').value = text;
+      }
     });
 
-    // ── Toast ─────────────────────────────────────────────────────────────────
-    let _toastTimer;
-    function toast(msg) {
-      const t = document.getElementById('toast');
-      t.textContent = msg; t.classList.add('show');
-      clearTimeout(_toastTimer);
-      _toastTimer = setTimeout(() => t.classList.remove('show'), 2800);
+    // ── Files ────────────────────────────────────────────────────────────────
+    const size = n => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
+
+    function fileBox(name, note) {
+      const d = document.createElement('div'), s = document.createElement('small');
+      d.className = 'm file'; d.textContent = name; s.textContent = note; d.append(s);
+      return d;
+    }
+    function showFile(name, bytes) {
+      if (files.has(name)) return;
+      const d = fileBox(name, `${size(bytes)}, saved on the Mac`);
+      const a = document.createElement('a');
+      a.textContent = 'Download'; a.download = name;
+      a.href = `/uploads/${encodeURIComponent(name)}?token=${encodeURIComponent(token)}`;
+      d.append(a);
+      files.set(name, put(d));
+    }
+    $('file').addEventListener('change', e => {
+      for (const f of e.target.files) upload(f, put(fileBox(f.name, 'Sending…')));
+      e.target.value = '';
+    });
+    function upload(f, box, again = false) {
+      const note = box.querySelector('small');
+      const x = new XMLHttpRequest(), form = new FormData();
+      form.append('file', f);
+      x.open('POST', '/api/upload');
+      x.setRequestHeader('Authorization', `Bearer ${token}`);
+      x.upload.onprogress = p => { if (p.lengthComputable) note.textContent = `Sending… ${Math.round(p.loaded / p.total * 100)}%`; };
+      x.onload = async () => {
+        if (x.status === 401 && !again && await signIn()) return upload(f, box, true);
+        let d = {};
+        try { d = JSON.parse(x.responseText); } catch {}
+        if (x.status === 200) { box.remove(); showFile(d.name, d.size); }
+        else note.textContent = `Not sent. ${d.error || 'Try again.'}`;
+      };
+      x.onerror = () => { note.textContent = 'Not sent. The connection dropped.'; };
+      x.send(form);
     }
 
-    // ── Real-time Voice — PCM16 WebSocket → Gemini Live ──────────────────────
-    const micBtn  = document.getElementById('mic-btn');
-    let _voiceWs  = null;
-    let _audioCtx = null;
-    let _micStm   = null;
-    let _audioNd  = null;
+    // ── Approvals ────────────────────────────────────────────────────────────
+    const waiting = new Map();                           // every approval still open; the newest is on screen
+    let card = null, cardTick = 0, cardArm = 0;
 
-    function _micIdle() {
-      micBtn.innerHTML = '🎤';
-      micBtn.title     = 'Voice — tap to speak';
-      micBtn.classList.remove('recording');
+    function showCard(m) {
+      waiting.set(m.id, { ...m, until: Date.now() + m.left * 1000 });
+      present(waiting.get(m.id));
     }
+    function present(m) {
+      const changed = card && card.id === m.id;
+      if (!changed) card = { back: card ? card.back : document.activeElement };
+      Object.assign(card, m, { answered: false });
+      $('ctitle').textContent = m.title;
+      $('fields').replaceChildren(...m.fields.map(f => {
+        const g = document.createElement('div'), t = document.createElement('dt'), d = document.createElement('dd');
+        t.textContent = f.label; d.textContent = f.value;
+        g.append(...(f.label ? [t, d] : [d]));
+        return g;
+      }));
+      $('fields').scrollTop = 0;
+      $('cnew').hidden = !changed;
+      $('cnote').textContent = m.note || '';
+      $('cnote').hidden = !m.note;
+      $('yes').textContent = m.verb;
+      $('no').disabled = false;
+      // A tap meant for something else mustn't land on it as the card slides in.
+      $('yes').disabled = true;
+      clearTimeout(cardArm);
+      cardArm = setTimeout(() => { $('yes').disabled = false; }, 900);
+      $('scrim').classList.add('on'); $('card').classList.add('on');
+      for (const n of document.querySelectorAll('header, main, footer')) n.inert = true;
+      if (!changed) { $('ctitle').focus({ preventScroll: true }); navigator.vibrate?.(40); }
+      clearInterval(cardTick); cardTick = setInterval(tick, 500); tick();
+    }
+    function tick() {
+      const s = Math.max(0, Math.ceil((card.until - Date.now()) / 1000));
+      $('left').textContent = s ? `Waiting for you. Declines itself in ${s} s.` : 'Out of time.';
+    }
+    function hideCard() {
+      if (!card) return;
+      const back = card.back;
+      waiting.delete(card.id);
+      const next = [...waiting.values()].filter(c => c.until > Date.now()).pop();
+      if (next) return present(next);
+      card = null; clearInterval(cardTick); clearTimeout(cardArm);
+      $('scrim').classList.remove('on'); $('card').classList.remove('on');
+      for (const n of document.querySelectorAll('header, main, footer')) n.inert = false;
+      if (back && back !== $('inp')) back.focus?.({ preventScroll: true });
+    }
+    async function answer(approve) {
+      if (!card || card.answered) return;
+      const c = card, { id, rev } = c;
+      c.answered = true;
+      $('yes').disabled = $('no').disabled = true;
+      let r = null;
+      try { r = await api('/api/approve', { id, rev, approve }); } catch {}
+      if (r?.ok) { say('note', approve ? 'You approved it.' : 'You declined it.'); if (card === c) hideCard(); return; }
+      const why = r ? (await r.json().catch(() => ({}))).error : 'offline';
+      if (card !== c) return;
+      if (why === 'gone') { say('note', 'That was already answered or ran out of time.'); hideCard(); return; }
+      if (why === 'changed') return;                    // the new version arrives by itself
+      c.answered = false;
+      $('yes').disabled = $('no').disabled = false;
+      $('cnote').hidden = false;
+      $('cnote').textContent = 'Your answer didn’t reach the Mac. Try again.';
+    }
+    $('yes').onclick = () => answer(true);
+    $('no').onclick = () => answer(false);
 
-    // Float32 PCM → resample to 16 kHz + convert to Int16
-    function _f32toPcm16(f32, srcRate) {
-      let s = f32;
-      if (srcRate !== 16000) {
-        const ratio = srcRate / 16000;
-        const len   = Math.round(f32.length / ratio);
-        s = new Float32Array(len);
-        for (let i = 0; i < len; i++)
-          s[i] = f32[Math.min(Math.round(i * ratio), f32.length - 1)];
+    // ── Raya's voice, played here ────────────────────────────────────────────
+    let out = null, nextAt = 0, sources = new Set(), wantSound = localStorage.getItem('raya_sound') !== 'off';
+    const speaking = () => sources.size > 0;
+
+    function unlockVoice() {                             // phones only allow sound after a tap
+      if (!wantSound) return;
+      if (!out) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        out = new AC({ sampleRate: 24000 });
+        out.onstatechange = () => {                      // a phone call takes the sound away mid-sentence
+          if (out.state !== 'running') hushVoice();
+          tellSpeaker();
+        };
       }
-      const out = new Int16Array(s.length);
-      for (let i = 0; i < s.length; i++)
-        out[i] = Math.max(-32768, Math.min(32767, Math.round(s[i] * 32768)));
-      return out.buffer;
+      if (out.state !== 'running') out.resume().then(tellSpeaker, () => {});
+      else tellSpeaker();
+    }
+    function tellSpeaker() {
+      const on = wantSound && !!out && out.state === 'running';
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'speaker', on }));
+    }
+    function playVoice(buf) {
+      if (!out || out.state !== 'running' || !wantSound || buf.byteLength < 2) return;
+      const pcm = new Int16Array(buf, 0, buf.byteLength >> 1);
+      const b = out.createBuffer(1, pcm.length, 24000), f = b.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) f[i] = pcm[i] / 32768;
+      const s = out.createBufferSource();
+      s.buffer = b; s.connect(out.destination);
+      if (nextAt < out.currentTime + .02) nextAt = out.currentTime + .15;   // a small cushion for the network
+      s.start(nextAt); nextAt += b.duration;
+      const first = !sources.size;
+      sources.add(s);
+      s.onended = () => { sources.delete(s); if (!sources.size) { quietSince = performance.now(); showState(); } };
+      if (first) showState();
+    }
+    function hushVoice() {
+      for (const s of sources) { s.onended = null; try { s.stop(); } catch {} }
+      if (sources.size) quietSince = performance.now();
+      sources.clear(); nextAt = 0; showState();
+    }
+    function soundLabel() {
+      $('soundtxt').textContent = wantSound ? 'Voice here' : 'Voice on Mac';
+      $('waves').style.opacity = wantSound ? 1 : .25;
+      $('sound').setAttribute('aria-label', wantSound ? 'Raya answers on this phone. Switch to the Mac.' : 'Raya answers on the Mac. Switch to this phone.');
+    }
+    $('sound').onclick = () => {
+      wantSound = !wantSound;
+      localStorage.setItem('raya_sound', wantSound ? 'on' : 'off');
+      soundLabel();
+      if (wantSound) unlockVoice(); else { hushVoice(); tellSpeaker(); }
+    };
+
+    // ── Talking ──────────────────────────────────────────────────────────────
+    // One tap starts a conversation. Sound is sent only while you speak; a pause
+    // ends your turn and she answers. The mic ignores her own voice.
+    let quietSince = -1e9;
+    const talk = { on: false, hearing: false };
+    const RATE = 16000, PAUSE_MS = 1100, IDLE_MS = 45000;
+
+    const worklet = `class M extends AudioWorkletProcessor{
+      constructor(){super();this.b=new Float32Array(Math.round(sampleRate*.04));this.n=0}
+      process(i){const c=i[0]&&i[0][0];if(c)for(let k=0;k<c.length;k++){this.b[this.n++]=c[k];
+        if(this.n===this.b.length){this.port.postMessage(this.b.slice());this.n=0}}return true}}
+      registerProcessor('raya-mic',M);`;
+
+    function toPcm(f, rate) {                            // average down to 16 kHz
+      const n = Math.floor(f.length * RATE / rate), pcm = new Int16Array(n), step = f.length / n;
+      for (let i = 0; i < n; i++) {
+        const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step));
+        let v = 0;
+        for (let k = a; k < b; k++) v += f[k];
+        pcm[i] = Math.max(-1, Math.min(1, v / (b - a))) * 32767;
+      }
+      return pcm;
     }
 
-    function _showVoiceSetup() {
-      if (document.getElementById('voice-setup')) return; // show once
-      const origin = location.origin;
-      const card = document.createElement('div');
-      card.id = 'voice-setup';
-      card.style.cssText = [
-        'align-self:stretch', 'background:rgba(99,102,241,0.07)',
-        'border:1px solid rgba(99,102,241,0.22)', 'border-radius:14px',
-        'padding:16px 18px', 'font-size:13px', 'line-height:1.8',
-        'animation:pop 0.18s ease'
-      ].join(';');
-      card.innerHTML =
-        '<div style="font-weight:700;color:#818cf8;letter-spacing:.5px;margin-bottom:10px">🎤 One-time voice setup</div>' +
-        '<ol style="padding-left:18px;color:#8899aa;margin:0;display:flex;flex-direction:column;gap:4px">' +
-        '<li>Open a new tab → go to <span style="background:rgba(255,255,255,0.07);padding:1px 6px;border-radius:4px;font-family:monospace;font-size:12px">chrome://flags</span></li>' +
-        '<li>Search: <strong style="color:#dde3ed">Insecure origins treated as secure</strong></li>' +
-        '<li>Paste this URL into the box:<br><span id="flags-url" style="background:rgba(255,255,255,0.07);padding:2px 8px;border-radius:4px;font-family:monospace;font-size:11px;user-select:all;cursor:pointer">' + esc(origin) + '</span></li>' +
-        '<li>Set to <strong style="color:#22c55e">Enabled</strong> → tap <strong style="color:#dde3ed">Relaunch</strong></li>' +
-        '<li>Return here and tap 🎤</li>' +
-        '</ol>';
-      feed.appendChild(card);
-      feed.scrollTop = feed.scrollHeight;
-      // tap to copy
-      card.querySelector('#flags-url').addEventListener('click', () => {
-        navigator.clipboard?.writeText(origin).then(() => toast('URL copied!')).catch(() => {});
-      });
-    }
-
-    async function doMic() {
-      if (_voiceWs) { _stopVoice(); return; }
-
+    async function startTalking() {
+      if (talk.on || talk.starting) return;
       if (!navigator.mediaDevices?.getUserMedia) {
-        _showVoiceSetup();
+        say('note', 'This page can’t use the microphone here. Turn on Always available in Raya’s Settings on the Mac and open that address instead.');
         return;
       }
-      let stream;
+      talk.starting = true;
+      let mic, ctx, sock;
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+        mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+        ctx = new (window.AudioContext || window.webkitAudioContext)();
+        await ctx.resume();
+        const url = URL.createObjectURL(new Blob([worklet], { type: 'text/javascript' }));
+        await ctx.audioWorklet.addModule(url);
+        URL.revokeObjectURL(url);
+        const dial = () => new Promise((ok, no) => {
+          sock = new WebSocket(wsUrl('/ws/phone-audio'));
+          sock.onopen = ok; sock.onclose = sock.onerror = () => no(new Error('offline'));
+        });
+        await dial().catch(async e => {                  // the session may have run out: get a new one, once
+          if (!await signIn()) throw e;
+          await dial();
         });
       } catch (e) {
-        sys(e.name === 'NotAllowedError'
-          ? 'Microphone denied — tap the address bar lock and allow microphone.'
-          : 'Mic error: ' + e.message);
+        mic?.getTracks().forEach(t => t.stop()); ctx?.close(); sock?.close();
+        talk.starting = false;
+        say('note', e.name === 'NotAllowedError' ? 'The microphone is blocked. Allow it for this page in your browser’s settings.'
+          : e.message === 'offline' ? 'Couldn’t reach the Mac. Try again in a moment.' : 'The microphone didn’t start. Try again.');
         return;
       }
-
-      // 16 kHz context (fall back to native rate — _f32toPcm16 resamples)
-      let ctx;
-      try { ctx = new AudioContext({ sampleRate: 16000 }); }
-      catch (_) { ctx = new AudioContext(); }
-      if (ctx.state === 'suspended') await ctx.resume();
-
-      const wsProto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(
-        `${wsProto}://${location.host}/ws/phone-audio?token=${encodeURIComponent(_authToken)}`
-      );
-      ws.binaryType = 'arraybuffer';
-
-      ws.onopen = async () => {
-        const rate = ctx.sampleRate;
-        const src  = ctx.createMediaStreamSource(stream);
-
-        // AudioWorklet (modern) — runs in dedicated audio thread
-        const wCode = `class J extends AudioWorkletProcessor{process(i){const c=i[0]?.[0];if(c)this.port.postMessage(c.slice());return true;}}registerProcessor('j',J);`;
-        try {
-          const burl = URL.createObjectURL(new Blob([wCode], { type: 'application/javascript' }));
-          await ctx.audioWorklet.addModule(burl);
-          URL.revokeObjectURL(burl);
-          const nd = new AudioWorkletNode(ctx, 'j');
-          // Buffer to 1024 samples (64 ms at 16 kHz) before sending —
-          // matches PC mic chunk size, prevents queue flooding on the server.
-          let _pbuf = [], _plen = 0;
-          nd.port.onmessage = e => {
-            const chunk = new Int16Array(_f32toPcm16(e.data, rate));
-            _pbuf.push(chunk); _plen += chunk.length;
-            if (_plen >= 1024) {
-              const out = new Int16Array(_plen); let off = 0;
-              for (const c of _pbuf) { out.set(c, off); off += c.length; }
-              if (ws.readyState === 1) ws.send(out.buffer);
-              _pbuf = []; _plen = 0;
-            }
-          };
-          src.connect(nd);
-          _audioNd = nd;
-        } catch (_) {
-          // ScriptProcessor fallback (deprecated, still works everywhere)
-          const sp = ctx.createScriptProcessor(4096, 1, 1);
-          sp.onaudioprocess = e => {
-            if (ws.readyState === 1) ws.send(_f32toPcm16(e.inputBuffer.getChannelData(0), rate));
-          };
-          src.connect(sp); sp.connect(ctx.destination);
-          _audioNd = sp;
-        }
-
-        micBtn.innerHTML = '⏹';
-        micBtn.title     = 'Tap to stop';
-        micBtn.classList.add('recording');
-        sys('Voice live — speak now');
-        toast('🎤 Live');
-      };
-
-      ws.onclose = () => { _stopVoice(); };
-      ws.onerror = () => { sys('Voice connection failed.'); _stopVoice(); };
-
-      _voiceWs  = ws;
-      _audioCtx = ctx;
-      _micStm   = stream;
+      const node = new AudioWorkletNode(ctx, 'raya-mic');
+      ctx.createMediaStreamSource(mic).connect(node);
+      Object.assign(talk, { on: true, starting: false, hearing: false, mic, ctx, sock, node,
+                            floor: .004, loud: 0, before: [], last: performance.now() });
+      sock.onclose = () => stopTalking();
+      mic.getAudioTracks()[0].onended = () => stopTalking();   // a call came in, or the mic was taken away
+      node.port.onmessage = e => hear(e.data, ctx.sampleRate);
+      try { talk.lock = await navigator.wakeLock?.request('screen'); } catch {}
+      if (!talk.on) talk.lock?.release();
+      showState();
     }
 
-    function _stopVoice() {
-      if (_audioNd)  { try { _audioNd.disconnect(); }  catch (_) {}; _audioNd  = null; }
-      if (_audioCtx) { try { _audioCtx.close(); }      catch (_) {}; _audioCtx = null; }
-      if (_micStm)   { _micStm.getTracks().forEach(t => t.stop()); _micStm = null; }
-      if (_voiceWs)  {
-        const w = _voiceWs; _voiceWs = null;
-        if (w.readyState < 2) w.close();
+    function hear(f, rate) {
+      if (!talk.on) return;
+      const now = performance.now();
+      let e = 0;
+      for (const v of f) e += v * v;
+      const rms = Math.sqrt(e / f.length);
+      $('talk').style.setProperty('--level', Math.min(1, rms * 7).toFixed(2));
+      if (speaking() || now - quietSince < 350) {         // that's her, not you
+        if (talk.hearing) finishTurn();
+        talk.before = []; talk.loud = 0; talk.last = now;
+        return;
       }
-      _micIdle();
+      const isLoud = rms > Math.max(.008, talk.floor * 2.8);
+      if (!talk.hearing) {
+        talk.floor += (Math.min(rms, .05) - talk.floor) * (rms < talk.floor ? .3 : .02);
+        talk.before.push(toPcm(f, rate));
+        if (talk.before.length > 10) talk.before.shift(); // keep 0.4 s, so the first word isn't cut
+        talk.loud = isLoud ? talk.loud + 1 : 0;
+        if (talk.loud >= 3) {
+          talk.hearing = true; talk.last = now;
+          for (const p of talk.before) talk.sock.send(p.buffer);
+          talk.before = [];
+          showState();
+        } else if (now - talk.last > IDLE_MS) stopTalking();
+        return;
+      }
+      talk.sock.send(toPcm(f, rate).buffer);
+      if (isLoud) talk.last = now;
+      else if (now - talk.last > PAUSE_MS) finishTurn();
     }
+    function finishTurn() {
+      if (talk.hearing && talk.sock.readyState === 1) talk.sock.send(new ArrayBuffer(0));
+      talk.hearing = false; talk.loud = 0; talk.last = performance.now();
+      showState();
+    }
+    function stopTalking() {
+      if (!talk.on) return;
+      finishTurn();
+      talk.on = false;
+      talk.sock.onclose = null; talk.sock.close();
+      talk.mic.getTracks().forEach(t => t.stop());
+      talk.ctx.close(); talk.lock?.release().catch(() => {});
+      $('talk').style.setProperty('--level', 0);
+      showState();
+    }
+    $('talk').onclick = () => {
+      if (speaking()) {
+        hushVoice();
+        if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'interrupt' }));
+        return;
+      }
+      unlockVoice();
+      talk.on ? stopTalking() : startTalking();
+    };
+
+    soundLabel(); showState(); connect();
   </script>
 </body>
 </html>

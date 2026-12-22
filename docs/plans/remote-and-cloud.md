@@ -1,6 +1,7 @@
 # Raya on your phone and in the cloud
 
-Status: plan, nothing here is built yet. Oracle facts checked 22 Dec 2026.
+Status: stage 1 is built (22 Dec 2026) and still needs a try on a real phone over mobile data; setup is in
+[phone-remote.md](../phone-remote.md). Stage 2 isn't started. Oracle facts checked 22 Dec 2026.
 
 ## The short version
 
@@ -18,10 +19,10 @@ Status: plan, nothing here is built yet. Oracle facts checked 22 Dec 2026.
 | Works with the Mac off or asleep | No | Yes | Partly |
 | Cost | Free | Free within limits | Free within limits |
 
-## What the phone remote does today
+## What the phone remote did before stage 1
 
-The phone page (`dashboard/`) already has QR pairing, HTTPS, typed commands, the phone's microphone
-and file sharing. What stops it working away from home:
+The phone page (`dashboard/`) already had QR pairing, HTTPS, typed commands, the phone's microphone
+and file sharing. What stopped it working away from home:
 
 1. It uses the Mac's home-network address, so it only works on the same Wi-Fi.
 2. You have to press Remote Control on the Mac first, and it switches off after 15 minutes unused.

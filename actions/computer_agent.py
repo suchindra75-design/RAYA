@@ -501,6 +501,8 @@ def computer_task(parameters: dict, player=None, speak=None) -> str:
         return ("I need the Accessibility permission to control the Mac. Open System Settings → Privacy & "
                 "Security → Accessibility and turn it on for the app that runs Raya (Terminal, VS Code or "
                 "Python), then ask again.")
+    if screen.is_locked():
+        return screen.LOCKED
     r = route(goal)
     log = getattr(player, "write_log", None) or print
     log(f"[Agent] route={r['route']} kits={','.join(r['kits'])}")
