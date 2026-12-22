@@ -58,7 +58,7 @@
     #homestate { min-height: 1.45em; padding: 0 20px 14px; color: var(--quiet); }
     #homestate.trouble { color: var(--bad); }
     #board { margin: 0 16px 16px; display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; padding: 2px;
-             background: var(--rule); border-radius: 14px; overflow: hidden; flex: 1 0 auto; max-height: 640px;
+             background: var(--rule); border-radius: 14px; overflow: hidden; flex: 1 0 auto; max-height: 760px;
              grid-template-rows: 1.05fr 1.2fr 1.2fr 1fr; }
     .key { grid-column: span 2; min-height: 116px; padding: 14px 12px 12px; background: var(--key); color: var(--ink); text-align: left;
            display: flex; flex-direction: column; min-width: 0; line-height: 1.2; transition: background-color 140ms; }
@@ -288,7 +288,11 @@
 
     function receive(m) {
       if (m.type === 'log') say(m.speaker === 'raya' ? 'raya' : 'user', m.text, m.cid);
-      else if (m.type === 'status') { asleep = m.state !== 'active'; showState(); }
+      else if (m.type === 'status') {
+        asleep = m.state !== 'active';
+        if (asleep && !talk.hearing) stopTalking();       // the conversation is over, so the mic closes too
+        showState();
+      }
       else if (m.type === 'home') homeChanged(m);
       else if (m.type === 'sys') say('note', m.text);
       else if (m.type === 'file_received') showFile(m.name, m.size);

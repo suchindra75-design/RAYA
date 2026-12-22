@@ -1,6 +1,6 @@
 # Raya on your phone and in the cloud
 
-Status: stage 1 is built (22 Dec 2026) and still needs a try on a real phone over mobile data; setup is in
+Status: stage 1 is built and worked on a real phone over a cable (22 Dec 2026). It still needs a try over mobile data; setup is in
 [phone-remote.md](../phone-remote.md). Stage 2 isn't started. Oracle facts checked 22 Dec 2026.
 
 ## The short version
