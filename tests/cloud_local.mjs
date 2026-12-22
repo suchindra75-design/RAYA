@@ -42,7 +42,7 @@ class Line {                                                  // the server's en
         const mask = buf.subarray(at, at + 4), d = Buffer.from(buf.subarray(at + 4, at + 4 + n)).map((b, i) => b ^ mask[i % 4]);
         const op = buf[0] & 15; buf = buf.subarray(at + 4 + n);
         if (op === 9) this.frame(10, d);
-        else if (op === 8) sock.end();
+        else if (op === 8) this.gone(d.length > 1 ? d.readUInt16BE(0) : 1005);     // like Cloudflare, no answer unless the program gives one
         else if (op === 1) {
           const s = d.toString();
           if (state.pair && s === state.pair.q) { this.auto = new Date(Date.now()); this.send(state.pair.a); }
@@ -52,10 +52,12 @@ class Line {                                                  // the server's en
     });
     sock.on("error", () => {});
     sock.on("close", () => {
+      this.gone(1006);
       this.readyState = 3;
-      Promise.resolve(home.webSocketClose(this, 1006, "", false)).catch(console.error);
-      lines.delete(this);
     });
+  }
+  gone(code) {
+    if (lines.delete(this)) Promise.resolve(home.webSocketClose(this, code, "", code !== 1006)).catch(console.error);
   }
 }
 

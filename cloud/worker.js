@@ -182,7 +182,8 @@ export class Home {
     for (const w of [...this.waiting]) if (w.ws === ws) w.end(["offline", "The ESP32 disconnected before it answered."]);
     if (close) { ws.serializeAttachment({ role: "board", at: 0 }); try { ws.close(4000); } catch {} }
   }
-  webSocketClose(ws) {
+  webSocketClose(ws, code) {
+    try { ws.close(code >= 3000 ? code : 1000); } catch {}        // answer the goodbye, or the other side waits 10 s for it
     const a = ws.deserializeAttachment();
     if (a?.role === "board" && a.joined) { this.gone(ws); this.tell(ws); }
   }

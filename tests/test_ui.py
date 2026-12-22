@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import numpy as np                                                        # noqa: E402
+import sounddevice  # noqa: E402,F401  Settings loads it in a thread; a short run could end mid-load and crash
 from PyQt6.QtCore import QTimer                                           # noqa: E402
 from PyQt6.QtWidgets import QAbstractButton, QApplication                 # noqa: E402
 

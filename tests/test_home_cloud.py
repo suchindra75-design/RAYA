@@ -6,6 +6,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -134,6 +135,13 @@ class CloudCase(unittest.IsolatedAsyncioTestCase):
         await b.ws.send("ping")
         self.assertEqual(await b.ws.recv(), "pong")
         self.assertTrue((await self.call("/api/state")).json()["online"])
+
+    async def test_a_goodbye_is_answered(self):
+        b = await CloudBoard(self.port).join()
+        t = time.monotonic()
+        await b.ws.close()
+        self.assertLess(time.monotonic() - t, 2)
+        self.assertFalse((await self.call("/api/state")).json()["online"])
 
     async def test_a_restarted_board_takes_over(self):
         old = await CloudBoard(self.port).join()

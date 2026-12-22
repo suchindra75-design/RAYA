@@ -26,6 +26,7 @@ from home.hub import Hub                                   # noqa: E402
 from tools.home_board_setup import OUT, this_computer, write      # noqa: E402
 
 CLOUD, STATIC = ROOT / "cloud", ROOT / "dashboard" / "static"
+WRANGLER = "wrangler@4.177.0"                               # the version this was tested with
 SHARED = ("raya.css", "home.css", "home.js", "national-park-regular.ttf", "national-park-bold.ttf", "national-park-OFL.txt")
 
 
@@ -76,7 +77,7 @@ def put_online(hub: Hub, key: str) -> str:
     with tempfile.TemporaryDirectory() as t:                 # only this user can read it
         keys, log = Path(t) / "secrets.json", Path(t) / "deploy.ndjson"
         keys.write_text(json.dumps({"APP_KEY": key, "BOARD_SECRET": hub.ensure_secret()}), "utf-8")
-        r = subprocess.run(["npx", "--yes", "wrangler@4", "deploy", "--secrets-file", str(keys)], cwd=CLOUD,
+        r = subprocess.run(["npx", "--yes", WRANGLER, "deploy", "--secrets-file", str(keys)], cwd=CLOUD,
                            env={**os.environ, "WRANGLER_OUTPUT_FILE_PATH": str(log), "WRANGLER_SEND_METRICS": "false"})
         if r.returncode:
             sys.exit("Cloudflare didn't accept it; the reason is above. Nothing was changed on this Mac.")
