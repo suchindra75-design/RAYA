@@ -53,48 +53,27 @@ If a relay is on when the app says off, change `RELAY_ON_IS_LOW` to `false` and 
 
 The board calls Raya; nothing connects in to the board. Both prove they know the secret without sending it.
 At home the commands themselves aren't encrypted, so someone already on your Wi-Fi with the right tools could
-interfere. On your server the line is encrypted.
+interfere. In the cloud the line is encrypted.
 
 ## With the laptop off, from anywhere
 
-A small copy of the Home tab runs on your own free Oracle Cloud server. The ESP32 connects to it instead of the
-Mac, and the phone opens it over any network. The server holds only the switches: nothing on it can reach the
-Mac. Raya's voice and her own Home tab keep working; she asks the server to do the switching.
+A small copy of the Home tab runs on Cloudflare (`cloud/`), on your own free account. The ESP32 connects to it
+instead of the Mac, and the phone opens it over any network. It holds only the switches: nothing there can
+reach the Mac. Raya's voice and her own Home tab keep working; she asks the cloud to do the switching.
 
-**1. Oracle account.** Sign up at [oracle.com/cloud/free](https://www.oracle.com/cloud/free/). It asks for a phone
-number and a card, which isn't charged unless you upgrade. Pick the **home region** nearest you with care: it
-can't be changed, and free servers exist only there.
+1. Make a free account at [cloudflare.com](https://dash.cloudflare.com/sign-up). Install
+   [Node.js](https://nodejs.org) if the Mac doesn't have it.
+2. Run `python tools/home_cloud_setup.py`. It downloads Cloudflare's own tool, opens the browser for you to sign
+   in, puts the page online, and changes the address in `secrets.h`. The first time, Cloudflare asks you to
+   pick a name for your address.
+3. Point the phone's camera at the code it shows and open the link in Chrome. Then use Chrome's menu,
+   **Add to Home screen**.
+4. Check the Wi-Fi name and password in `secrets.h`, upload the ESP32's program again, and restart Raya.
 
-**2. This Mac's key.** Run `python tools/home_cloud_setup.py --ssh-key` and copy the line it shows.
-
-**3. The server.** In Oracle's console: **Compute > Instances > Create instance**.
-- Image: **Canonical Ubuntu 24.04** or newer. Shape: **VM.Standard.E2.1.Micro** (marked Always Free-eligible).
-- Networking: let it make a new network, and turn on **Assign a public IPv4 address**.
-- SSH keys: **Paste public key**, and paste the line from step 2.
-- When it's running, note its **public IP address**.
-
-**4. Let the phone in.** Open the server's **subnet**, then its **security list**, and add two ingress rules: source
-`0.0.0.0/0`, protocol TCP, destination port `80`; and the same for `443`.
-
-**5. A name for it.** At [duckdns.org](https://www.duckdns.org) sign in, make a name, and set its address to the
-server's public IP. Certificates are listed publicly, so choose a name that says nothing about you.
-
-**6. Install.** With your own address and name:
-
-```bash
-python tools/home_cloud_setup.py --server 203.0.113.7 --name raya-example.duckdns.org
-```
-
-It installs everything over the encrypted SSH line, checks the address from outside, and shows a code. Point the
-phone's camera at it, open the link in Chrome, then Chrome's menu, **Add to Home screen**.
-
-**7. The ESP32.** Check the Wi-Fi name and password in `secrets.h`, upload the program again, and restart Raya.
-
-- **Another phone:** `--phone` shows the code again. Whoever scans it can switch your things.
+- **Another phone:** `python tools/home_cloud_setup.py --phone` shows the code again. Whoever scans it can switch
+  your things.
 - **Lost a phone:** `--new-phone-key` disconnects every phone; then scan the new code on yours.
-- **Update it:** run the tool with nothing after it. **Back to the Mac:** `--off`, then upload the program again.
-- **Oracle may take back an idle free server.** Its rule is under 20% processor and network use over 7 days, and
-  this one will always be that idle. Oracle's pages don't say that upgrading the account prevents it. If it
-  happens, start the server again in the console, or make a new one, point the same name at it and repeat step 6.
-  The ESP32 doesn't need changing; the names you gave the switches do need typing again on a new server.
+- **Back to the Mac:** `--off`, then upload the program again.
+- **Limits:** the free plan allows 100,000 requests a day, far more than this uses. Past a limit it stops
+  answering until the next day; the wall switches don't care.
 - The house still needs power and internet. After a power cut everything starts off.

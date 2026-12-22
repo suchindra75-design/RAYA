@@ -3,8 +3,7 @@ home/hub.py — what the ESP32 switches, and the line to it.
 
 The board dials out to the hub and keeps that connection open; nothing ever
 connects in to the house. So the same board works with the hub on the Mac (home
-Wi-Fi) or on a server (home/server.py, from anywhere) by changing one address in
-its secrets.h.
+Wi-Fi) or in the cloud (cloud/worker.js speaks the same words) by changing one address in its secrets.h.
 
 Messages are small JSON texts:
     board  {"t":"hello","id":"home","n":<random>}

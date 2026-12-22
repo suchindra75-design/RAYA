@@ -9,4 +9,4 @@
 #define RAYA_PORT     8020
 #define RAYA_TLS      0
 
-// On your server: tools/home_cloud_setup.py fills in the address, port 443 and RAYA_TLS 1.
+// In the cloud: tools/home_cloud_setup.py fills in the address, port 443 and RAYA_TLS 1.

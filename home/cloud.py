@@ -1,5 +1,5 @@
 """
-home/cloud.py — the same Home, when the ESP32 is connected to your server instead of this Mac.
+home/cloud.py — the same Home, when the ESP32 is connected to cloud/ instead of this Mac.
 
 The board has one line at a time. Once tools/home_cloud_setup.py has put the switches
 online, that line goes there, and Raya on the Mac asks the server like a phone does.
@@ -20,7 +20,7 @@ LOOK_SECS = 45
 def open_hub(path=None) -> Hub:
     hub = Hub(path) if path else Hub()
     c = hub._read().get("cloud")
-    if isinstance(c, dict) and str(c.get("url", "")).startswith("https://") and c.get("key") and c.get("up"):
+    if isinstance(c, dict) and str(c.get("url", "")).startswith("https://") and c.get("key"):
         return CloudHub(hub._path)
     return hub
 
@@ -83,7 +83,7 @@ class CloudHub(Hub):
                     told = True
                     code = getattr(getattr(e, "response", None), "status_code", None)
                     print("[Home] The Home server refused this Mac's key. Run tools/home_cloud_setup.py again, then restart Raya."
-                          if code in (401, 403) else f"[Home] Can't reach the Home server ({type(e).__name__}). Still trying.")
+                          if code == 401 else f"[Home] Can't reach the Home server ({type(e).__name__}). Still trying.")
             if self._online:
                 self._online, self._state = False, {}
                 self._tell()
