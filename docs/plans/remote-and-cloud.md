@@ -58,6 +58,20 @@ and a phone that isn't paired is refused.
 
 ## Stage 2: an always-on Raya on Oracle
 
+**First thing on the server: Home control (asked for 22 Dec 2026).** The lights must work with the
+laptop off and the phone on any network. This part is small and needs none of the core split below:
+
+1. Run the phone app and `home/hub.py` on the server. Neither needs a window, sound or the Mac.
+2. The phone reaches it through Tailscale Serve, as it reaches the Mac now.
+3. The ESP32 can't join Tailscale, so it needs one public address. Tailscale Funnel can publish only the
+   board's door (`/board`, nothing else exists on that port) with a real certificate and no open ports.
+   To check on the day: that Funnel carries the board's connection steadily for days.
+4. Move `config/home.json` to the server and run `python tools/home_board_setup.py --host <address> --tls`,
+   add the certificate authority to `secrets.h`, and upload the board's program again.
+5. The Mac's Raya then has to ask the server to switch things, because the board has one line at a time.
+
+**Done when:** with the Mac shut and the phone on mobile data, Light 1 turns on and the app shows it.
+
 **What Oracle gives free** (its own documentation):
 
 - Ampere A1 (Arm): 2 processors and 12 GB of memory in total. Guides that say 4 and 24 GB are out

@@ -1,0 +1,61 @@
+/* Raya on the phone. Shared by the app and the pairing page.
+   Raya leans on a flat marigold counter; its colour says what she's doing.
+   Everything else stays plain ink on the phone's own light or dark ground. */
+@font-face { font-family: "National Park"; src: url(/static/app/national-park-regular.ttf); font-weight: 400; font-display: swap; }
+@font-face { font-family: "National Park"; src: url(/static/app/national-park-bold.ttf); font-weight: 700; font-display: swap; }
+
+:root {
+  color-scheme: light dark;
+  --ground: #FFFFFF; --ink: #161614; --quiet: #5F605A; --rule: #D9DAD4; --plate: #F1F2EE; --key: #FFFFFF;
+  --bad: #B3261E;
+  --counter: #FFC233; --hear: #6BD08E; --speak: #8CCBF5; --gone: #C6C8C2;
+  --on-counter: #161614;                                /* ink on every counter colour, in both themes */
+  --out: cubic-bezier(.2, .8, .2, 1);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --ground: #191A18; --ink: #F5F5F1; --quiet: #ABADA5; --rule: #3A3C37; --plate: #252723; --key: #31332E; --bad: #FF9C92; }
+}
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; }
+html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; background: var(--ground); }
+body { background: var(--ground); color: var(--ink); font: 1.0625rem/1.45 "National Park", system-ui, sans-serif; }
+button, input { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; cursor: pointer; }
+button, a, label { touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+input { caret-color: currentColor; }
+::selection { background: var(--counter); color: var(--on-counter); }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }
+.counter :focus-visible { outline-color: var(--on-counter); }
+[hidden] { display: none !important; }
+.icon { display: block; width: 26px; height: 26px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ── Raya, leaning on the counter ── */
+.counter { position: relative; background: var(--counter); color: var(--on-counter); transition: background-color 260ms; }
+.raya-fig { position: absolute; left: 50%; bottom: 100%; width: 168px; height: 124px; margin-left: -84px; overflow: hidden; pointer-events: none; }
+.raya-fig svg { position: absolute; left: 0; top: 0; width: 168px; height: 150px; overflow: visible;
+                transform: translateY(var(--sink, 8px)); transition: transform 420ms var(--out); }
+.raya-hands { position: absolute; left: 50%; top: -15px; width: 220px; height: 30px; margin-left: -110px; pointer-events: none; }
+.raya-fig .shell, .raya-hands circle { fill: #FDFDFB; stroke: #161614; stroke-width: 4; }
+.raya-fig .stalk { stroke: var(--ink); stroke-width: 5; stroke-linecap: round; }
+.raya-fig .bulb { fill: var(--counter); stroke: var(--ink); stroke-width: 4; transform-box: fill-box; transform-origin: center;
+                  transform: scale(calc(1 + var(--level, 0) * .55)); transition: transform 90ms linear, fill 260ms; }
+.raya-fig .visor { fill: #161614; }
+.raya-fig .eye { fill: #7FEBFF; transform-box: fill-box; transform-origin: center; animation: blink 5.2s infinite; }
+.raya-fig .mouth { fill: none; stroke: #7FEBFF; stroke-width: 5; stroke-linecap: round; }
+.raya-fig .talking { fill: #7FEBFF; opacity: 0; transform-box: fill-box; transform-origin: center; }
+@keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 97.5% { transform: scaleY(.08); } }
+@keyframes chat { 0%, 100% { transform: scale(1, .35); } 30% { transform: scale(.85, 1); } 60% { transform: scale(1.1, .55); } }
+
+[data-raya="asleep"] { --sink: 30px; }
+[data-raya="asleep"] .eye, [data-raya="gone"] .eye { animation: none; transform: scaleY(.14); }
+[data-raya="listening"] { --counter: var(--hear); --sink: 0px; }
+[data-raya="speaking"] { --counter: var(--speak); --sink: 0px; }
+[data-raya="speaking"] .mouth { opacity: 0; }
+[data-raya="speaking"] .talking { opacity: 1; animation: chat 420ms infinite ease-in-out; }
+[data-raya="gone"] { --counter: var(--gone); --sink: 30px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .raya-fig svg, .counter { transition: none; }
+  .raya-fig .eye, [data-raya="speaking"] .talking { animation: none; }
+  .raya-fig .bulb { transform: none; }
+}

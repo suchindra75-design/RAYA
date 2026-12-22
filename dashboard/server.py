@@ -513,13 +513,13 @@ def _read(name: str) -> str:
 def _note_page(title: str, text: str, script: str = "") -> str:
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Raya</title><meta name="theme-color" content="#161230"><style>
-  body{{background:#161230;color:#EFEBFF;font:17px/1.5 system-ui,sans-serif;display:grid;place-content:center;
-       min-height:100svh;margin:0;padding:24px;text-align:center}}
-  h1{{font-size:22px;margin:0 0 8px}} p{{color:#AAA3D2;margin:0}}
+<title>Raya</title><link rel="stylesheet" href="/static/app/raya.css"><style>
+  body{{padding:32px 24px}} h1{{font-size:2.25rem;line-height:1.08;margin-bottom:12px}} p{{font-size:1.1875rem;color:var(--quiet)}}
 </style></head><body><h1>{title}</h1><p>{text}</p>{script}</body></html>"""
 
 
+_ASSETS = {"raya.css": "text/css", "home.js": "text/javascript",
+           "national-park-regular.ttf": "font/ttf", "national-park-bold.ttf": "font/ttf"}
 _IMAGES = {p.name for p in (STATIC_DIR / "img").glob("*.png")}
 
 
@@ -607,6 +607,10 @@ class DashboardServer:
         self._speakers: dict              = {}    # websocket → _Speaker
         self._cards: dict[str, dict]      = {}    # card id → {req, rev, view}: approvals waiting now
         self._state                       = "sleeping"
+        from home.hub import Hub
+        self.home                         = Hub()
+        self.home.on_change(self._home_changed)
+        self._home_tasks: set             = set()
         self._pending_keys: dict[str, float] = {}
         self._device_sessions: dict[str, dict] = {}  # hash of device token → {name, expires}
         self._phone_audio_queue: asyncio.Queue    = asyncio.Queue(maxsize=200)
@@ -885,6 +889,11 @@ class DashboardServer:
 
     # ── broadcast ────────────────────────────────────────────────────────
 
+    def _home_changed(self, snap: dict) -> None:
+        t = asyncio.get_running_loop().create_task(self.broadcast({"type": "home", **snap}, keep=False))
+        self._home_tasks.add(t)
+        t.add_done_callback(self._home_tasks.discard)
+
     async def broadcast(self, msg: dict, keep: bool = True) -> None:
         if msg.get("type") == "status":
             self._state, keep = msg.get("state", ""), False      # sent fresh to every new phone
@@ -940,6 +949,52 @@ class DashboardServer:
                 return JSONResponse({"error": "Not found"}, status_code=404)
             return FileResponse(str(STATIC_DIR / "img" / name), headers={"Cache-Control": "max-age=86400"})
 
+        @app.get("/static/app/{name}")
+        async def asset(name: str):
+            if name not in _ASSETS:
+                return JSONResponse({"error": "Not found"}, status_code=404)
+            font = name.endswith(".ttf")
+            return FileResponse(str(STATIC_DIR / name), media_type=_ASSETS[name],
+                                headers={"Cache-Control": "max-age=2592000" if font else "no-store"})
+
+        # ── Home: what the ESP32 switches ─────────────────────────────────────
+
+        async def _home_call(req: Request, do):
+            """Run one Home request and answer with what is true afterwards."""
+            if not _auth(req):
+                return JSONResponse({"error": "Unauthorized"}, status_code=401)
+            from home.hub import HomeError
+            try:
+                body = await req.json()
+                assert isinstance(body, dict)
+            except Exception:
+                return JSONResponse({"error": "Bad request"}, status_code=400)
+            try:
+                await do(body)
+            except HomeError as e:
+                return JSONResponse({"ok": False, "error": e.code, "text": str(e), **self.home.snapshot()},
+                                    status_code={"offline": 503, "timeout": 504, "unknown": 404}.get(e.code, 400))
+            return JSONResponse({"ok": True, **self.home.snapshot()})
+
+        @app.post("/api/home/set")
+        async def home_set(req: Request):
+            async def do(body):
+                from home.hub import HomeError
+                if not isinstance(body.get("on"), bool):
+                    raise HomeError("bad", "Say on or off.")
+                if body.get("id") == "all":
+                    if body["on"]:
+                        raise HomeError("bad", "Only everything off can be done at once.")
+                    return await self.home.all_off()
+                await self.home.set({str(body.get("id", "")): body["on"]})
+            return await _home_call(req, do)
+
+        @app.post("/api/home/rename")
+        async def home_rename(req: Request):
+            async def do(body):
+                self.home.rename(str(body.get("id", "")), str(body.get("name", "")))
+            return await _home_call(req, do)
+
         @app.get("/login", response_class=HTMLResponse)
         async def login_page():
             return HTMLResponse(self._login_html)
@@ -989,7 +1044,7 @@ class DashboardServer:
                     self._record_fail(ip)
                 return HTMLResponse(_note_page(
                     "This code has expired",
-                    "On the Mac, press Remote Control in Raya for a new one.",
+                    "In Raya on your Mac, open Settings, Remote, and press Show pairing code for a new one.",
                     # an old link opened again on a phone that is already paired
                     "<script>if(localStorage.getItem('raya_device_token'))location.replace('/login')</script>"),
                     status_code=401)
@@ -1226,6 +1281,7 @@ class DashboardServer:
                     break
             try:
                 await websocket.send_json({"type": "status", "state": self._state})
+                await websocket.send_json({"type": "home", **self.home.snapshot()})
                 for cid in list(self._cards):
                     await websocket.send_json(self._card_msg(cid))
                 while True:

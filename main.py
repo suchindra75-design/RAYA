@@ -610,6 +610,23 @@ TOOL_DECLARATIONS = [
     }
 },
     {
+        "name": "home_control",
+        "description": (
+            "Switches things at the user's home through their ESP32: the fan, lights, switches and charging "
+            "ports. Use it for 'turn on the light', 'switch off the fan', 'turn everything off', 'what's on at "
+            "home?'. Say only what the result says: if it wasn't confirmed, tell the user."
+        ),
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": {"type": "STRING", "description": "on | off | status"},
+                "device": {"type": "STRING", "description": "Its name as the user said it, e.g. 'Light 2', 'fan', "
+                                                            "'all lights', or 'everything' (off only)"},
+            },
+            "required": ["action"]
+        }
+    },
+    {
         "name": "listening_mode",
         "description": (
             "Changes how Raya listens. mode='sleep': go back to sleep now (the user says sleep, go to "
@@ -1286,6 +1303,13 @@ class RayaLive:
             elif name == "system_status":
                 r = await loop.run_in_executor(None, get_system_status)
                 result = str(r)
+
+            elif name == "home_control":
+                if self._dashboard is None:
+                    result = "Home control isn't available because the phone dashboard didn't start."
+                else:
+                    result = await loop.run_in_executor(None, lambda: self._dashboard.home.say(
+                        str(args.get("action", "")), str(args.get("device", ""))))
 
             elif name == "listening_mode":
                 mode = str(args.get("mode", "")).lower()
@@ -2520,6 +2544,7 @@ class RayaLive:
                 self._bg_tasks.add(t2)
                 t2.add_done_callback(self._bg_tasks.discard)
             if not os.environ.get("RAYA_TEST_INPUT_DIR"):    # a test instance never opens a link
+                await self._dashboard.home.listen()          # only if an ESP32 has been set up
                 t3 = asyncio.create_task(self._keep_remote_link())
                 self._bg_tasks.add(t3)
                 t3.add_done_callback(self._bg_tasks.discard)

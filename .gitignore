@@ -28,3 +28,8 @@ docs/portfolio/*.mp4
 docs/portfolio/*.png
 docs/portfolio/*.gif
 docs/portfolio/*.cues.json
+
+# ESP32 home control: the shared secret and the Wi-Fi password
+config/home.json
+config/home.tmp
+firmware/**/secrets.h

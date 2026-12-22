@@ -2,56 +2,53 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <title>Raya</title>
-  <meta name="theme-color" content="#161230">
-  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#191A18">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Raya">
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/img/icon-192.png">
   <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+  <link rel="preload" href="/static/app/national-park-bold.ttf" as="font" type="font/ttf" crossorigin>
+  <link rel="stylesheet" href="/static/app/raya.css">
   <style>
-    *, *::before, *::after { box-sizing: border-box; margin: 0; }
-    html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; background: #161230; }
-    body {
-      min-height: 100vh; min-height: 100svh; display: grid; place-content: center; justify-items: center;
-      padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px));
-      background: #161230; color: #EFEBFF; text-align: center;
-      font: 1.0625rem/1.5 system-ui, -apple-system, sans-serif;
-    }
-    img { width: 96px; height: 96px; border-radius: 26px; margin-bottom: 20px; }
-    h1 { font-size: 1.625rem; line-height: 1.2; letter-spacing: -.015em; margin-bottom: 8px; }
-    p { color: #AAA3D2; max-width: 32ch; }
-    form { width: min(320px, 100%); display: grid; gap: 12px; margin-top: 24px; }
-    input {
-      width: 100%; height: 64px; border-radius: 18px; border: 1px solid #5A4FA6; background: #130F2C; color: #F8F5FF;
-      font: 600 1.75rem/1 ui-monospace, Menlo, monospace; letter-spacing: .28em; text-indent: .28em;
-      text-align: center; text-transform: uppercase;
-    }
-    button {
-      height: 54px; border: 0; border-radius: 18px; background: #B7A6FF; color: #161230;
-      font: 650 1.0625rem/1 system-ui, -apple-system, sans-serif; cursor: pointer;
-      touch-action: manipulation; user-select: none; -webkit-user-select: none; transition: transform 110ms ease-out;
-    }
-    button:active { transform: scale(.97); }
-    :focus-visible { outline: 2px solid #B7A6FF; outline-offset: 2px; }
-    #err { min-height: 1.5em; color: #FF8B99; font-size: .9375rem; }
-    [hidden] { display: none !important; }
-    @media (prefers-reduced-motion: reduce) { button:active { transform: none; } }
+    body { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+    .top { flex: 1; padding: calc(32px + env(safe-area-inset-top, 0px)) 24px 150px; }
+    h1 { font-size: 2.25rem; line-height: 1.08; letter-spacing: -.015em; text-wrap: balance; }
+    #hint { margin-top: 12px; font-size: 1.1875rem; color: var(--quiet); max-width: 24em; }
+    form { padding: 34px 20px calc(20px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 10px; max-width: 460px; width: 100%; margin: 0 auto; }
+    input { width: 100%; height: 72px; border: 0; border-radius: 10px; background: #fff; color: #161614; font-size: 2.125rem; font-weight: 700;
+            letter-spacing: .22em; text-indent: .22em; text-align: center; text-transform: uppercase; }
+    #err { min-height: 1.45em; font-weight: 700; }
+    form button { height: 58px; border-radius: 10px; background: var(--on-counter); color: #fff; font-size: 1.1875rem; font-weight: 700; }
+    form button:active { opacity: .75; }
+    @media (max-height: 560px) { .top { padding-block: 18px 118px; } h1 { font-size: 1.625rem; } #hint { margin-top: 4px; font-size: 1.0625rem; } }
   </style>
 </head>
-<body>
-  <img src="/static/img/icon-192.png" alt="">
-  <h1 id="title">Connect this phone</h1>
-  <p id="hint">On the Mac, press Remote Control in Raya, then type the code it shows.</p>
-  <form id="form">
-    <input id="key" type="text" maxlength="6" aria-label="Code from the Mac" autocomplete="one-time-code"
-           autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go">
-    <div id="err" role="alert"></div>
-    <button type="submit">Connect</button>
-  </form>
+<body data-raya="awake">
+  <div class="top">
+    <h1 id="title">Connect this phone</h1>
+    <p id="hint">In Raya on your Mac, open Settings, Remote, and press Show pairing code.</p>
+  </div>
+  <div class="counter">
+    <div class="raya-fig" aria-hidden="true"><svg viewBox="0 0 168 150">
+        <path class="stalk" d="M84 30V14"/><circle class="bulb" cx="84" cy="11" r="7"/>
+        <rect class="shell" x="16" y="28" width="136" height="118" rx="54"/>
+        <rect class="visor" x="33" y="50" width="102" height="66" rx="31"/>
+        <rect class="eye" x="54" y="66" width="15" height="25" rx="7.5"/><rect class="eye" x="99" y="66" width="15" height="25" rx="7.5"/>
+        <path class="mouth" d="M75 97q9 7 18 0"/><ellipse class="talking" cx="84" cy="98" rx="10" ry="8"/>
+      </svg></div>
+      <svg class="raya-hands" viewBox="0 0 220 30" aria-hidden="true"><circle cx="16" cy="15" r="13"/><circle cx="204" cy="15" r="13"/></svg>
+    <form id="form">
+      <input id="key" type="text" maxlength="6" aria-label="Code from the Mac" autocomplete="one-time-code"
+             autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="go">
+      <div id="err" role="alert"></div>
+      <button type="submit">Connect</button>
+    </form>
+  </div>
 
   <script>
     const $ = id => document.getElementById(id);

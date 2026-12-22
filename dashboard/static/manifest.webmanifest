@@ -1,16 +1,43 @@
 {
   "name": "Raya",
   "short_name": "Raya",
-  "description": "Talk to Raya on your Mac",
+  "description": "Talk to Raya and switch things at home",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#161230",
-  "theme_color": "#161230",
+  "background_color": "#FFC233",
+  "theme_color": "#FFC233",
   "icons": [
-    {"src": "/static/img/icon-192.png", "sizes": "192x192", "type": "image/png"},
-    {"src": "/static/img/icon-512.png", "sizes": "512x512", "type": "image/png"},
-    {"src": "/static/img/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+    {
+      "src": "/static/img/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/img/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/img/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Home",
+      "short_name": "Home",
+      "description": "Fan, lights, switches and charging",
+      "url": "/#home",
+      "icons": [
+        {
+          "src": "/static/img/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    }
   ]
 }

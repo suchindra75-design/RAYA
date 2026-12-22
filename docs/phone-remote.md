@@ -1,5 +1,8 @@
 # Raya on your phone, from anywhere
 
+The app has two tabs: **Raya**, to talk and approve things, and **Home**, to switch the fan, lights,
+switches and charging ports on your ESP32 ([home-control.md](home-control.md)).
+
 ## Set it up once
 
 **On the Mac**
