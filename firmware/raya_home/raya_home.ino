@@ -17,6 +17,9 @@
 #include <mbedtls/md.h>
 #include <driver/gpio.h>
 #include "secrets.h"
+#if RAYA_TLS
+#include "roots.h"
+#endif
 
 // Most relay boards switch ON when the pin goes LOW. If yours is reversed, set this to false.
 const bool RELAY_ON_IS_LOW = true;
@@ -33,7 +36,7 @@ Device devices[] = {
 WebSocketsClient ws;
 String nonce;
 bool joined = false, started = false;
-uint32_t lastWifiTry = 0, lastLookup = 0;
+uint32_t lastWifiTry = 0, lastLookup = 0, lastPing = 0;
 
 String randomHex(size_t bytes) {
   String s;
@@ -127,7 +130,9 @@ bool startSocket() {
 #if RAYA_TLS
   configTime(0, 0, "pool.ntp.org");                     // the right date is needed to check the certificate
   if (time(nullptr) < 1700000000) return false;
-  ws.beginSslWithCA(host.c_str(), RAYA_PORT, "/board", RAYA_ROOT_CA);
+  ws.beginSslWithCA(host.c_str(), RAYA_PORT, "/board", RAYA_ROOTS);
+  // The server's address is public, so it opens /board only to someone who knows the secret.
+  ws.setExtraHeaders(("X-Raya-Board: " + hmacHex("door")).c_str());   // after begin, which resets it
 #else
   if (host.endsWith(".local")) {                        // the Mac, by name on the home Wi-Fi
     IPAddress ip = MDNS.queryHost(host.substring(0, host.length() - 6), 2000);
@@ -176,4 +181,8 @@ void loop() {
     if (!started) { delay(2000); return; }
   }
   ws.loop();
+  if (joined && millis() - lastPing > 20000) {          // a sleeping server only notices these
+    lastPing = millis();
+    ws.sendTXT("ping");
+  }
 }

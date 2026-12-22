@@ -150,11 +150,11 @@ class Switching(HomeCase):
         self.assertIsNone(self.on("fan"))
 
     async def test_names_are_kept_and_checked(self):
-        self.hub.rename("light1", "  Bed\nlamp ")
+        await self.hub.rename("light1", "  Bed\nlamp ")
         self.assertEqual(H.Hub(self.path).devices[1]["name"], "Bed lamp")
         for bad in ("", "  ", "bed LAMP"):
             with self.assertRaises(H.HomeError):
-                self.hub.rename("light2", bad)
+                await self.hub.rename("light2", bad)
         self.assertEqual(self.path.stat().st_mode & 0o77, 0)
 
 
@@ -163,7 +163,7 @@ class SetUpWhileRunning(unittest.TestCase):
         with tempfile.TemporaryDirectory() as t:
             running, tool = H.Hub(Path(t) / "home.json"), H.Hub(Path(t) / "home.json")
             secret = tool.ensure_secret()
-            running.rename("light1", "Lamp")
+            asyncio.run(running.rename("light1", "Lamp"))
             self.assertEqual(H.Hub(Path(t) / "home.json").secret, secret)
 
 
@@ -185,8 +185,8 @@ class ByVoice(HomeCase):
         await self.say("on", "switch 2")
         self.assertIn("confirmed", await self.say("off", "all the switches"))
         self.assertFalse(b.on["switch2"])
-        self.hub.rename("light1", "Lamp")
-        self.hub.rename("switch1", "Light 1")
+        await self.hub.rename("light1", "Lamp")
+        await self.hub.rename("switch1", "Light 1")
         self.assertEqual(self.hub.find("light one")["id"], "switch1")
         await self.say("off", "everything")
         self.assertFalse(any(b.on.values()))
@@ -219,7 +219,7 @@ class OnThePhone(unittest.TestCase):
             self.assertEqual(self.c.post(f"/api/home/{path}", json={"id": "fan", "on": True}).status_code, 401)
 
     def test_the_page_can_load_its_own_files_and_nothing_else(self):
-        for name in ("raya.css", "home.js", "national-park-bold.ttf"):
+        for name in ("raya.css", "home.css", "home.js", "national-park-bold.ttf"):
             self.assertEqual(self.c.get(f"/static/app/{name}").status_code, 200, name)
         for name in ("app.html", "..%2fserver.py", "crypto-js.min.js"):
             self.assertEqual(self.c.get(f"/static/app/{name}").status_code, 404, name)
@@ -246,6 +246,15 @@ class TheBoardsProgram(unittest.TestCase):
         unsafe = {0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 34, 35, 36, 39}
         self.assertFalse(unsafe & {int(p) for p in pins.values()})
 
+    def test_carries_the_cloud_line(self):
+        roots = (ROOT / "firmware/raya_home/roots.h").read_text("utf-8")
+        self.assertEqual(roots.count("BEGIN CERTIFICATE"), roots.count("END CERTIFICATE"))
+        self.assertGreaterEqual(roots.count("BEGIN CERTIFICATE"), 4)
+        s = self.ino
+        self.assertLess(s.index("ws.beginSslWithCA"), s.index("ws.setExtraHeaders"))     # begin resets the headers
+        self.assertIn('hmacHex("door")', s)
+        self.assertIn('ws.sendTXT("ping")', s)
+
     def test_relays_are_off_before_the_pins_drive_them(self):
         s = self.ino[self.ino.index("void setup()"):]
         self.assertLess(s.index("gpio_set_level"), s.index("pinMode"))
@@ -257,7 +266,7 @@ class TheBoardsProgram(unittest.TestCase):
             (Path(t) / "secrets.example.h").write_text((ROOT / "firmware/raya_home/secrets.example.h").read_text())
             self.assertTrue(T.write(out, hub, "mac.local", False))
             cert = '"-----BEGIN-----\\n" \\\n  "abc\\n" \\\n  "-----END-----\\n"'
-            out.write_text(out.read_text().replace("your Wi-Fi password", "p\\\\1 w").replace('CA  ""', "CA  " + cert))
+            out.write_text(out.read_text().replace("your Wi-Fi password", "p\\\\1 w") + "#define MY_CERT " + cert + "\n")
             self.assertFalse(T.write(out, hub, "raya.example.com", True))
             s = out.read_text()
             self.assertIn('"p\\\\1 w"', s)

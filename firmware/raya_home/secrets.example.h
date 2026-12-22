@@ -9,5 +9,4 @@
 #define RAYA_PORT     8020
 #define RAYA_TLS      0
 
-// On a server: its address, port 443, RAYA_TLS 1, and the certificate authority it uses.
-#define RAYA_ROOT_CA  ""
+// In the cloud: tools/home_cloud_setup.py fills in the address, port 443 and RAYA_TLS 1.

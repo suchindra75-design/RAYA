@@ -53,7 +53,27 @@ If a relay is on when the app says off, change `RELAY_ON_IS_LOW` to `false` and 
 
 The board calls Raya; nothing connects in to the board. Both prove they know the secret without sending it.
 At home the commands themselves aren't encrypted, so someone already on your Wi-Fi with the right tools could
-interfere. On a server the line is encrypted.
+interfere. In the cloud the line is encrypted.
 
-**Laptop off, or away from home:** for now Raya on the Mac is the middle, so the Mac must be awake. Moving
-that middle to a server is the next step: [the plan](plans/remote-and-cloud.md).
+## With the laptop off, from anywhere
+
+A small copy of the Home tab runs on Cloudflare (`cloud/`), on your own free account. The ESP32 connects to it
+instead of the Mac, and the phone opens it over any network. It holds only the switches: nothing there can
+reach the Mac. Raya's voice and her own Home tab keep working; she asks the cloud to do the switching.
+
+1. Make a free account at [cloudflare.com](https://dash.cloudflare.com/sign-up). Install
+   [Node.js](https://nodejs.org) if the Mac doesn't have it.
+2. Run `python tools/home_cloud_setup.py`. It downloads Cloudflare's own tool, opens the browser for you to sign
+   in, puts the page online, and changes the address in `secrets.h`. The first time, Cloudflare asks you to
+   pick a name for your address.
+3. Point the phone's camera at the code it shows and open the link in Chrome. Then use Chrome's menu,
+   **Add to Home screen**.
+4. Check the Wi-Fi name and password in `secrets.h`, upload the ESP32's program again, and restart Raya.
+
+- **Another phone:** `python tools/home_cloud_setup.py --phone` shows the code again. Whoever scans it can switch
+  your things.
+- **Lost a phone:** `--new-phone-key` disconnects every phone; then scan the new code on yours.
+- **Back to the Mac:** `--off`, then upload the program again.
+- **Limits:** the free plan allows 100,000 requests a day, far more than this uses. Past a limit it stops
+  answering until the next day; the wall switches don't care.
+- The house still needs power and internet. After a power cut everything starts off.

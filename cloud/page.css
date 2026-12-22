@@ -1,0 +1,6 @@
+#home { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; max-width: 560px; margin: 0 auto;
+        padding-bottom: env(safe-area-inset-bottom, 0px); }
+#unpaired { padding: calc(32px + env(safe-area-inset-top, 0px)) 24px 32px; max-width: 34em; }
+#unpaired h1 { font-size: 2.25rem; line-height: 1.08; }
+#unpaired p { margin: 12px 0 20px; font-size: 1.1875rem; color: var(--quiet); }
+#unpaired code { display: block; padding: 14px 16px; border-radius: 10px; background: var(--plate); font-size: .9375rem; overflow-wrap: anywhere; }

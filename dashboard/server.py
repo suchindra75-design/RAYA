@@ -518,7 +518,7 @@ def _note_page(title: str, text: str, script: str = "") -> str:
 </style></head><body><h1>{title}</h1><p>{text}</p>{script}</body></html>"""
 
 
-_ASSETS = {"raya.css": "text/css", "home.js": "text/javascript",
+_ASSETS = {"raya.css": "text/css", "home.css": "text/css", "home.js": "text/javascript",
            "national-park-regular.ttf": "font/ttf", "national-park-bold.ttf": "font/ttf"}
 _IMAGES = {p.name for p in (STATIC_DIR / "img").glob("*.png")}
 
@@ -607,8 +607,8 @@ class DashboardServer:
         self._speakers: dict              = {}    # websocket → _Speaker
         self._cards: dict[str, dict]      = {}    # card id → {req, rev, view}: approvals waiting now
         self._state                       = "sleeping"
-        from home.hub import Hub
-        self.home                         = Hub()
+        from home.cloud import open_hub
+        self.home                         = open_hub()         # the ESP32's line: here, or on the server
         self.home.on_change(self._home_changed)
         self._home_tasks: set             = set()
         self._pending_keys: dict[str, float] = {}
@@ -992,7 +992,7 @@ class DashboardServer:
         @app.post("/api/home/rename")
         async def home_rename(req: Request):
             async def do(body):
-                self.home.rename(str(body.get("id", "")), str(body.get("name", "")))
+                await self.home.rename(str(body.get("id", "")), str(body.get("name", "")))
             return await _home_call(req, do)
 
         @app.get("/login", response_class=HTMLResponse)

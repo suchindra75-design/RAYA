@@ -41,7 +41,7 @@ Raya is a personal assistant built on the Mark XLIX foundation. Rather than addi
 | 🎬 YouTube Control | Search, play, and control YouTube playback by voice |
 | 🖱️ Desktop Control | Taskbar, window management, and desktop-level operations |
 | 🧑‍💻 Silent Language Memory | Detects spoken language on first use and saves it — all future sessions adapt automatically |
-| 🏠 Home Control | Switch the fan, lights, switches and charging ports on an ESP32, by voice or [from the phone](docs/home-control.md) |
+| 🏠 Home Control | Switch the fan, lights, switches and charging ports on an ESP32, by voice or [from the phone, even with the Mac off](docs/home-control.md) |
 | 📱 Remote Dashboard | Talk to Raya and approve her actions from your phone, on the same Wi-Fi or [from anywhere](docs/phone-remote.md) |
 
 ---

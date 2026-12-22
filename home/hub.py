@@ -3,7 +3,7 @@ home/hub.py — what the ESP32 switches, and the line to it.
 
 The board dials out to the hub and keeps that connection open; nothing ever
 connects in to the house. So the same board works with the hub on the Mac (home
-Wi-Fi) or on a server (from anywhere) by changing one address in its secrets.h.
+Wi-Fi) or in the cloud (cloud/worker.js speaks the same words) by changing one address in its secrets.h.
 
 Messages are small JSON texts:
     board  {"t":"hello","id":"home","n":<random>}
@@ -16,7 +16,7 @@ Both sides prove they know the secret and it is never sent.
 
 What the phone shows is what the board reported, never what was asked for. A
 command that can't be delivered now is refused, not kept: nobody wants a socket
-switching on an hour later. No Qt, audio or Mac code here, so it runs on a server.
+switching on an hour later.
 """
 
 from __future__ import annotations
@@ -58,6 +58,8 @@ def _mac(secret: str, text: str) -> str:
 
 
 class Hub:
+    say_secs = ANSWER_SECS + 2
+
     def __init__(self, path: Path = CONFIG_FILE):
         self._path = Path(path)
         self._ws = None
@@ -70,26 +72,27 @@ class Hub:
         self._load()
 
     # ── what's installed ─────────────────────────────────────────────────
-    def _load(self) -> None:
+    def _read(self) -> dict:
         try:
             d = json.loads(self._path.read_text("utf-8"))
         except (OSError, ValueError):
             d = {}
+        return d if isinstance(d, dict) else {}
+
+    def _load(self) -> None:
+        d = self._read()
         names = d.get("names") if isinstance(d.get("names"), dict) else {}
         self.secret = str(d.get("secret") or "")
         self.devices = [{**x, "name": str(names.get(x["id"]) or x["name"])} for x in DEFAULT_DEVICES]
 
     def _save(self) -> None:
-        if not self.secret:                        # the setup tool may have made one since we started
-            try:
-                self.secret = str(json.loads(self._path.read_text("utf-8")).get("secret") or "")
-            except (OSError, ValueError, AttributeError):
-                pass
+        saved = self._read()                       # the setup tools write here too, maybe since we started
+        self.secret = self.secret or str(saved.get("secret") or "")
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"secret": self.secret, "names": {d["id"]: d["name"] for d in self.devices}}, f, indent=2)
+            json.dump({**saved, "secret": self.secret, "names": {d["id"]: d["name"] for d in self.devices}}, f, indent=2)
         os.replace(tmp, self._path)
 
     def ensure_secret(self) -> str:
@@ -98,7 +101,7 @@ class Hub:
             self._save()
         return self.secret
 
-    def rename(self, device_id: str, name: str) -> None:
+    async def rename(self, device_id: str, name: str) -> None:
         d = self._get(device_id)
         name = re.sub(r"\s+", " ", re.sub(r"[\x00-\x1f\x7f]", " ", str(name))).strip()[:24]
         if not name:
@@ -325,7 +328,7 @@ class Hub:
         if self._loop is None:
             return "The ESP32 isn't connected."
         try:
-            asyncio.run_coroutine_threadsafe(self.set({d["id"]: on for d in chosen}), self._loop).result(ANSWER_SECS + 2)
+            asyncio.run_coroutine_threadsafe(self.set({d["id"]: on for d in chosen}), self._loop).result(self.say_secs)
         except HomeError as e:
             return f"Not done. {e}"
         except Exception:

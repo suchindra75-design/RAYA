@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Raya Home</title>
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#191A18">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Home">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/img/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/app/raya.css">
+  <link rel="stylesheet" href="/static/app/home.css">
+  <link rel="stylesheet" href="/page.css">
+</head>
+<body>
+  <main id="home" hidden>
+    <header>
+      <div><h1>Home</h1></div>
+      <button id="alloff" type="button" hidden>All off</button>
+      <button id="rename" type="button">Rename</button>
+    </header>
+    <p id="homestate" role="status"></p>
+    <div id="board"></div>
+  </main>
+  <main id="unpaired" hidden>
+    <h1>Connect this phone</h1>
+    <p id="why">On the Mac, open Raya's folder in Terminal and run the command below. Then point this phone's camera at the code it shows.</p>
+    <code>python tools/home_cloud_setup.py --phone</code>
+  </main>
+  <script src="/page.js"></script>
+  <script src="/static/app/home.js"></script>
+</body>
+</html>
