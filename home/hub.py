@@ -330,7 +330,7 @@ class Hub:
         try:
             asyncio.run_coroutine_threadsafe(self.set({d["id"]: on for d in chosen}), self._loop).result(self.say_secs)
         except HomeError as e:
-            return f"Not done. {e}"
-        except Exception:
-            return "Not done. The ESP32 didn't answer."
+            return f"{'Not confirmed' if e.code == 'timeout' else 'Not done'}. {e}"
+        except Exception:                          # it may still happen, so don't say it didn't
+            return "Not confirmed. There was no answer in time. Check the device itself."
         return f"{label[:1].upper() + label[1:]} {'on' if on else 'off'}. The ESP32 confirmed it."

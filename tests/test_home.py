@@ -201,6 +201,15 @@ class ByVoice(HomeCase):
         await asyncio.sleep(.1)
         self.assertIn("Not done", await self.say("on", "fan"))
 
+    async def test_no_answer_is_not_called_not_done(self):       # it may still switch a moment later
+        await self.board()
+        self.hub.say_secs = .1
+
+        async def slow(_want):
+            await asyncio.sleep(1)
+        self.hub.set = slow
+        self.assertIn("Not confirmed", await self.say("on", "fan"))
+
 
 class OnThePhone(unittest.TestCase):
     def setUp(self):
@@ -253,6 +262,7 @@ class TheBoardsProgram(unittest.TestCase):
         s = self.ino
         self.assertLess(s.index("ws.beginSslWithCA"), s.index("ws.setExtraHeaders"))     # begin resets the headers
         self.assertIn('hmacHex("door")', s)
+        self.assertIn('if (!asked) { configTime(', s)          # asking again and again never gets an answer
         self.assertIn('ws.sendTXT("ping")', s)
 
     def test_relays_are_off_before_the_pins_drive_them(self):

@@ -128,7 +128,9 @@ void onEvent(WStype_t type, uint8_t *payload, size_t length) {
 bool startSocket() {
   String host = RAYA_HOST;
 #if RAYA_TLS
-  configTime(0, 0, "pool.ntp.org");                     // the right date is needed to check the certificate
+  // The right date is needed to check the certificate. Ask once: asking again starts the wait over.
+  static bool asked = false;
+  if (!asked) { configTime(0, 0, "pool.ntp.org"); asked = true; }
   if (time(nullptr) < 1700000000) return false;
   ws.beginSslWithCA(host.c_str(), RAYA_PORT, "/board", RAYA_ROOTS);
   // The server's address is public, so it opens /board only to someone who knows the secret.

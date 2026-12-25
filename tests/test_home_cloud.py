@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import requests
 import websockets
@@ -38,11 +39,13 @@ class CloudBoard(Board):
 
 @unittest.skipUnless(shutil.which("node"), "needs Node.js")
 class CloudCase(unittest.IsolatedAsyncioTestCase):
+    names = '{"light3": "Porch", "heater": "x", "fan": 3}'
+
     def setUp(self):
         self.port = free_port()
         self.url = f"http://127.0.0.1:{self.port}"
         self.p = subprocess.Popen(["node", str(ROOT / "tests/cloud_local.mjs"), str(self.port)], stdout=subprocess.PIPE,
-                                  text=True, env={**os.environ, "APP_KEY": APP, "BOARD_SECRET": BOARD})
+                                  text=True, env={**os.environ, "APP_KEY": APP, "BOARD_SECRET": BOARD, "NAMES": self.names})
         self.addCleanup(self.p.stdout.close)
         self.addCleanup(self.p.wait)
         self.addCleanup(self.p.kill)
@@ -178,11 +181,34 @@ class CloudCase(unittest.IsolatedAsyncioTestCase):
             self.p.kill()
             await asyncio.sleep(.5)
             self.assertFalse(hub.online)
-            self.assertIn("Not done", await asyncio.to_thread(hub.say, "on", "fan"))
+            self.assertIn("Not confirmed", await asyncio.to_thread(hub.say, "on", "fan"))
+            kept = H.Hub(path)                                             # what --off would go back to
+            self.assertEqual((kept.devices[0]["name"], kept.devices[3]["name"]), ("Ceiling fan", "Porch"))
             await hub.stop()
 
 
 class Setup(unittest.TestCase):
+    def test_names_go_along_and_the_board_stays_pointed_at_the_server(self):
+        from tools import home_board_setup as B
+        with tempfile.TemporaryDirectory() as t:
+            hub = H.Hub(Path(t) / "home.json")
+            asyncio.run(hub.rename("light1", "Bed lamp"))
+            self.assertEqual(S.own_names(hub), {"light1": "Bed lamp"})
+            self.assertEqual(B.where(hub, "", False), (B.this_computer(), False))
+            S.save_cloud(hub, {"url": "https://x.y.workers.dev", "key": APP})
+            self.assertEqual(B.where(hub, "", False), ("x.y.workers.dev", True))
+            self.assertEqual(B.where(hub, "mac.local", False), ("mac.local", False))
+
+    def test_signs_in_with_only_what_it_needs(self):
+        asked = []
+
+        def fake(cmd, **k):
+            asked.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, '{"loggedIn": false}')
+        with mock.patch.object(S.subprocess, "run", fake):
+            S.sign_in()
+        self.assertEqual(asked[1][3:], ["login", "--scopes", "account:read", "user:read", "workers_scripts:write"])
+
     def test_the_same_nine_things_everywhere(self):
         js = (ROOT / "cloud/worker.js").read_text("utf-8")
         for d in H.DEFAULT_DEVICES:

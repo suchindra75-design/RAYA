@@ -22,7 +22,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from home.hub import Hub                                   # noqa: E402
+from home.hub import DEFAULT_DEVICES, Hub                                   # noqa: E402
 from tools.home_board_setup import OUT, this_computer, write      # noqa: E402
 
 CLOUD, STATIC = ROOT / "cloud", ROOT / "dashboard" / "static"
@@ -70,16 +70,35 @@ def show_phone_code(cloud: dict) -> None:
     print("Anyone who scans it can switch your things, so don't share a picture of it.")
 
 
+def own_names(hub: Hub) -> dict:
+    """What the person renamed on this Mac. The server uses these until something is renamed there."""
+    was = {d["id"]: d["name"] for d in DEFAULT_DEVICES}
+    return {d["id"]: d["name"] for d in hub.devices if d["name"] != was[d["id"]]}
+
+
+def wrangler(*args: str, env: dict | None = None, **k) -> subprocess.CompletedProcess:
+    return subprocess.run(["npx", "--yes", WRANGLER, *args], cwd=CLOUD,
+                          env={**os.environ, "WRANGLER_SEND_METRICS": "false", **(env or {})}, **k)
+
+
+def sign_in() -> None:
+    """Ask only for what this needs. Left to itself, the tool asks for nearly the whole account, billing included."""
+    if '"loggedIn":true' in wrangler("whoami", "--json", capture_output=True, text=True).stdout.replace(" ", ""):
+        return
+    if wrangler("login", "--scopes", "account:read", "user:read", "workers_scripts:write").returncode:
+        sys.exit("Not signed in to Cloudflare, so nothing was put online.")
+
+
 def put_online(hub: Hub, key: str) -> str:
     if not shutil.which("npx"):
         sys.exit("This needs Node.js, from https://nodejs.org.")
+    sign_in()
     build(CLOUD / "public")
     with tempfile.TemporaryDirectory() as t:                 # only this user can read it
         keys, log = Path(t) / "secrets.json", Path(t) / "deploy.ndjson"
-        keys.write_text(json.dumps({"APP_KEY": key, "BOARD_SECRET": hub.ensure_secret()}), "utf-8")
-        r = subprocess.run(["npx", "--yes", WRANGLER, "deploy", "--secrets-file", str(keys)], cwd=CLOUD,
-                           env={**os.environ, "WRANGLER_OUTPUT_FILE_PATH": str(log), "WRANGLER_SEND_METRICS": "false"})
-        if r.returncode:
+        keys.write_text(json.dumps({"APP_KEY": key, "BOARD_SECRET": hub.ensure_secret(),
+                                    "NAMES": json.dumps(own_names(hub))}), "utf-8")
+        if wrangler("deploy", "--secrets-file", str(keys), env={"WRANGLER_OUTPUT_FILE_PATH": str(log)}).returncode:
             sys.exit("Cloudflare didn't accept it; the reason is above. Nothing was changed on this Mac.")
         url = address(log.read_text("utf-8") if log.exists() else "")
     while not re.fullmatch(r"https://[a-z0-9.-]+", url):
@@ -112,4 +131,5 @@ if __name__ == "__main__":
     print(f"\nHome is online at {cloud['url']}\n")
     show_phone_code(cloud)
     print("\nStill to do: run tools/home_wifi.py to type your Wi-Fi details,\n"
-          "upload firmware/raya_home/raya_home.ino to the ESP32, and restart Raya.")
+          "upload firmware/raya_home/raya_home.ino to the ESP32, and restart Raya.\n"
+          f"Cloudflare's tool stays signed in on this Mac. To sign it out: npx {WRANGLER} logout")

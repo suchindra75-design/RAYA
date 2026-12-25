@@ -44,8 +44,14 @@ class CloudHub(Hub):
         got = {d["id"]: d for d in m.get("devices", []) if isinstance(d, dict) and "id" in d}
         if not got:
             return
+        before = [d["name"] for d in self.devices]
         for d in self.devices:
             d["name"] = str(got.get(d["id"], d).get("name") or d["name"])
+        if before != [d["name"] for d in self.devices]:
+            try:
+                self._save()                       # so the names are still here if Home comes back to this Mac
+            except OSError:
+                pass
         self._online = bool(m.get("online"))
         self._state = {k: d["on"] for k, d in got.items() if isinstance(d.get("on"), bool)} if self._online else {}
         self._tell()
@@ -94,7 +100,7 @@ class CloudHub(Hub):
         import requests
 
         def post():
-            return requests.post(f"{self.url}/api/home/{path}", json=body, timeout=8, allow_redirects=False,
+            return requests.post(f"{self.url}/api/home/{path}", json=body, timeout=(3, 6), allow_redirects=False,
                                  headers={"Authorization": f"Bearer {self._key}"})
         try:
             r = await asyncio.to_thread(post)

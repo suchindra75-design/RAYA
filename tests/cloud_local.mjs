@@ -72,7 +72,7 @@ const state = {
 };
 const { default: worker, Home } = await import("../cloud/worker.js");
 const [port, folder] = [+process.argv[2], process.argv[3]];
-const env = { APP_KEY: process.env.APP_KEY, BOARD_SECRET: process.env.BOARD_SECRET,
+const env = { APP_KEY: process.env.APP_KEY, BOARD_SECRET: process.env.BOARD_SECRET, NAMES: process.env.NAMES,
               HUB: { idFromName: n => n, get: () => ({ fetch: async r => { calls++; await ready; return home.fetch(r); } }) } };
 let ready, calls = 0, home = new Home(state, env);
 

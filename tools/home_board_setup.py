@@ -48,14 +48,25 @@ def write(out: Path, hub: Hub, host: str, tls: bool) -> bool:
     return new
 
 
+def where(hub: Hub, host: str, tls: bool) -> tuple[str, bool]:
+    """Where the board should connect: what was asked for, else the server if Home is online, else this Mac."""
+    cloud = hub._read().get("cloud")
+    if not host and isinstance(cloud, dict) and str(cloud.get("url", "")).startswith("https://"):
+        return cloud["url"].removeprefix("https://"), True
+    return host or this_computer(), tls
+
+
 if __name__ == "__main__":
     a = argparse.ArgumentParser()
     a.add_argument("--host", default="")
     a.add_argument("--tls", action="store_true")
     a = a.parse_args()
-    host = a.host or this_computer()
+    hub = Hub()
+    host, tls = where(hub, a.host, a.tls)
     if not re.fullmatch(r"[A-Za-z0-9.-]+", host):
         sys.exit("That address has characters an address can't have.")
-    new = write(OUT, Hub(), host, a.tls)
+    new = write(OUT, hub, host, tls)
     print(f"{'Made' if new else 'Updated'} {OUT.relative_to(ROOT)}, pointing at {host}.")
-    print("Open it, type your Wi-Fi name and password, then upload firmware/raya_home/raya_home.ino.")
+    if tls and not a.host:
+        print("Home is online, so the ESP32 connects there. To bring it back to this Mac: tools/home_cloud_setup.py --off")
+    print("Next: tools/home_wifi.py for your Wi-Fi details, then upload firmware/raya_home/raya_home.ino.")

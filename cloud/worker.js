@@ -39,6 +39,12 @@ async function read(req) {
   } catch { return {}; }
 }
 
+function given(text) {       // the names used on the Mac, until something is renamed here
+  let m = null;
+  try { m = JSON.parse(text || "{}"); } catch {}
+  return Object.fromEntries(DEVICES.filter(d => typeof m?.[d.id] === "string" && m[d.id]).map(d => [d.id, m[d.id].slice(0, 24)]));
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url), path = url.pathname;
@@ -72,7 +78,7 @@ export class Home {
     this.env = env;
     this.waiting = new Set();
     state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));     // answered without waking us
-    state.blockConcurrencyWhile(async () => { this.names = (await state.storage.get("names")) || {}; });
+    state.blockConcurrencyWhile(async () => { this.names = (await state.storage.get("names")) || given(env.NAMES); });
   }
 
   // ── what the phone shows ──

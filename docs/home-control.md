@@ -68,7 +68,7 @@ reach the Mac. Raya's voice and her own Home tab keep working; she asks the clou
    pick a name for your address.
 3. Point the phone's camera at the code it shows and open the link in Chrome. Then use Chrome's menu,
    **Add to Home screen**.
-4. Check the Wi-Fi name and password in `secrets.h`, upload the ESP32's program again, and restart Raya.
+4. Run `python tools/home_wifi.py` if you haven't yet, upload the ESP32's program again, and restart Raya.
 
 - **Another phone:** `python tools/home_cloud_setup.py --phone` shows the code again. Whoever scans it can switch
   your things.
