@@ -259,6 +259,20 @@ class TheBoardsProgram(unittest.TestCase):
         s = self.ino[self.ino.index("void setup()"):]
         self.assertLess(s.index("gpio_set_level"), s.index("pinMode"))
 
+    def test_wifi_details_are_saved_exactly(self):
+        from tools import home_wifi as W
+        with tempfile.TemporaryDirectory() as t:
+            out = Path(t) / "secrets.h"
+            out.write_text('#define WIFI_NAME     "x"\n#define WIFI_PASSWORD "y"\n#define RAYA_SECRET   "keep"\n', "utf-8")
+            W.save(out, 'My "home"', "a\\b1??/ c")
+            self.assertEqual(out.read_text("utf-8"), '#define WIFI_NAME     "My \\"home\\""\n'
+                             '#define WIFI_PASSWORD "a\\\\b1\\?\\?/ c"\n#define RAYA_SECRET   "keep"\n')
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(W.problem("Home", "12345678"), "")
+        self.assertEqual(W.problem("Cafe", ""), "")
+        for name, password in (("", "12345678"), ("Home", "short"), ("n" * 33, "12345678"), ("Home", "1234567\x1b[A")):
+            self.assertTrue(W.problem(name, password))
+
     def test_setup_keeps_what_was_typed(self):
         from tools import home_board_setup as T
         with tempfile.TemporaryDirectory() as t:

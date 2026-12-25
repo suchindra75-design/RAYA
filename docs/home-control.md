@@ -31,8 +31,8 @@ the program.
 
 1. In this folder on the Mac, run `python tools/home_board_setup.py`. It makes
    `firmware/raya_home/secrets.h` with a secret only Raya and your board know.
-2. Open that file and type your Wi-Fi name and password (2.4 GHz; the ESP32 can't use 5 GHz). Git ignores the
-   file. Don't share it.
+2. Run `python tools/home_wifi.py` and type your Wi-Fi name and password (2.4 GHz; the ESP32 can't use
+   5 GHz). They go into that file, which Git ignores. Don't share it.
 3. In Arduino IDE, install the **esp32** boards by Espressif, and the libraries **WebSockets** by Markus
    Sattler and **ArduinoJson** by Benoit Blanchon.
 4. Open `firmware/raya_home/raya_home.ino`, pick **ESP32 Dev Module** and your port, and press Upload.

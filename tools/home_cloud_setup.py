@@ -111,5 +111,5 @@ if __name__ == "__main__":
     write(OUT, hub, cloud["url"].removeprefix("https://"), True)
     print(f"\nHome is online at {cloud['url']}\n")
     show_phone_code(cloud)
-    print(f"\nStill to do: check your Wi-Fi name and password in {OUT.relative_to(ROOT)},\n"
+    print("\nStill to do: run tools/home_wifi.py to type your Wi-Fi details,\n"
           "upload firmware/raya_home/raya_home.ino to the ESP32, and restart Raya.")
